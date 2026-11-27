@@ -1,4 +1,4 @@
-# 🏥 ClinicaFacil: Sistema de Gestão Inteligente (Versão Portfólio)
+# 🏥 Lúmen Saúde: Sistema de Gestão Inteligente (Versão Portfólio)
 
 Sistema completo de gestão hospitalar focado em substituir fluxos manuais por automação, organização e agilidade. Desenvolvido para resolver problemas reais de uma clínica, com foco em experiência do usuário e robustez técnica.
 
