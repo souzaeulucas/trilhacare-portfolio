@@ -92,6 +92,20 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
     }, [isOpen]);
 
     useEffect(() => {
+        if (!isOpen) return;
+        const handleEsc = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' || event.key === 'Esc') {
+                event.preventDefault();
+                event.stopPropagation();
+                setIsOpen(false);
+                setView('calendar');
+            }
+        };
+        window.addEventListener('keydown', handleEsc, true);
+        return () => window.removeEventListener('keydown', handleEsc, true);
+    }, [isOpen]);
+
+    useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
             const target = event.target as HTMLElement;
             const dropdown = document.getElementById(`datepicker-dropdown-${label || 'default'}`);
@@ -194,7 +208,7 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
                         className={`
                             h-9 w-9 flex items-center justify-center rounded-xl text-xs font-bold transition-all relative
                             ${!isCurrentMonth ? 'text-slate-300' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-600'}
-                            ${isSelected ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-lg shadow-indigo-200 z-10 scale-110' : ''}
+                            ${isSelected ? 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm shadow-indigo-500/30 z-10 scale-105' : ''}
                             ${isToday(day) && !isSelected ? 'text-indigo-600 ring-2 ring-indigo-500/20' : ''}
                         `}
                         onClick={() => {
@@ -236,7 +250,7 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
                     }}
                     className={`
                         py-3 rounded-xl text-xs font-bold uppercase tracking-wider transition-all
-                        ${isSelected ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-600'}
+                        ${isSelected ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/30' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-600'}
                     `}
                 >
                     {format(monthDate, 'MMM', { locale: ptBR })}
@@ -264,7 +278,7 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
                     }}
                     className={`
                         py-3 rounded-xl text-xs font-bold transition-all
-                        ${isSelected ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-600'}
+                        ${isSelected ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/30' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-600'}
                     `}
                 >
                     {i}
@@ -284,8 +298,8 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
 
             {allowManualInput ? (
                 <div className={`
-                    w-full px-4 py-2.5 rounded-2xl bg-slate-50 border-2 transition-all flex items-center justify-between gap-3 group relative
-                    ${isOpen ? 'border-indigo-500 bg-white shadow-lg shadow-indigo-50' : 'border-transparent hover:border-slate-200'}
+                    w-full px-4 py-2.5 rounded-2xl bg-slate-50 border transition-all flex items-center justify-between gap-3 group relative
+                    ${isOpen ? 'border-indigo-400/70 bg-white' : 'border-slate-200/70 hover:border-slate-300'}
                 `}>
                     <input
                         type="text"
@@ -312,8 +326,8 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
                         setIsOpen(!isOpen);
                     }}
                     className={`
-                        w-full px-4 py-2.5 rounded-2xl bg-slate-50 border-2 transition-all flex items-center justify-between gap-3 group
-                        ${isOpen ? 'border-indigo-500 bg-white shadow-lg shadow-indigo-50' : 'border-transparent hover:border-slate-200'}
+                        w-full px-4 py-2.5 rounded-2xl bg-slate-50 border transition-all flex items-center justify-between gap-3 group cursor-pointer
+                        ${isOpen ? 'border-indigo-400/70 bg-white' : 'border-slate-200/70 hover:border-slate-300'}
                     `}
                 >
                     <span className={`text-sm font-bold ${value ? 'text-slate-700' : 'text-slate-400'}`}>
@@ -334,7 +348,7 @@ const ModernDatePicker: React.FC<ModernDatePickerProps> = ({ value, onChange, la
                             width: `${Math.max(dropdownPosition.width, 320)}px`,
                             zIndex: 9999
                         }}
-                        className="bg-white rounded-[2rem] border-2 border-slate-100 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+                        className="glass-dropdown rounded-[2rem] overflow-hidden animate-in fade-in zoom-in-95 duration-200"
                     >
                         {renderHeader()}
                         <div className="p-2">

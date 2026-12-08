@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Menu, X, ChevronLeft, ChevronRight, CirclePlus, Stethoscope, Activity, Users, ClipboardList, CalendarDays } from 'lucide-react';
 import Portal from './Portal';
 import NotificationBell from './NotificationBell';
+import { LumenIcon, LumenLogoText } from './LumenLogo';
 
 const ContentWrapper = React.memo(({ children }: { children: React.ReactNode }) => {
     return (
@@ -107,25 +108,24 @@ const Sidebar = React.memo(() => {
             <div className="flex flex-col h-full w-full overflow-hidden">
                 <div className="h-20 border-b border-slate-800/50 relative shrink-0 flex items-center px-4">
                     <div className="flex items-center gap-4 w-full h-full">
-                        <div className="bg-teal-500 text-white rounded-xl font-bold text-xl shadow-lg shadow-teal-900/20 shrink-0 w-12 h-12 flex items-center justify-center">
-                            CF
-                        </div>
+                        <LumenIcon size={36} className="shrink-0 drop-shadow-[0_0_8px_rgba(45,212,191,0.5)]" />
                         <div
                             className={`transition-[opacity,transform,width] duration-300 transform origin-left cursor-pointer ${isCollapsed ? 'opacity-0 scale-95 w-0 pointer-events-none' : 'opacity-100 scale-100 w-auto'
                                 }`}
                             onClick={() => navigate('/')}
                         >
-                            <h1 className="font-bold text-sm text-white tracking-tight leading-tight whitespace-nowrap">
-                                {profile?.full_name || 'ClinicaFacil'}
+                            <h1 className="font-bold text-lg text-white tracking-tight leading-tight whitespace-nowrap">
+                                <LumenLogoText light={true} />
                             </h1>
                             <p className="text-[10px] text-teal-400 font-black uppercase tracking-widest mt-0.5 whitespace-nowrap">
+                                {profile?.full_name ? `${profile.full_name.split(' ')[0]} | ` : ''}
                                 {profile?.role === 'admin' ? 'ADMINISTRADOR' : profile?.role === 'doctor' ? 'MÉDICO' : 'RECEPÇÃO'}
                             </p>
                         </div>
                     </div>
 
                     <div className={`absolute right-4 top-1/2 -translate-y-1/2 transition-opacity duration-300 ${isCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
-                        <NotificationBell />
+                        <NotificationBell variant="dark" />
                     </div>
                 </div>
 
@@ -281,10 +281,11 @@ const MobileSidebar = React.memo(() => {
             >
                 <div className="p-6 border-b border-slate-800/50 flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                        <div className="bg-teal-500 text-white p-2 rounded-lg font-bold text-lg shadow-lg shadow-teal-900/20">CF</div>
+                        <LumenIcon size={28} className="drop-shadow-[0_0_8px_rgba(45,212,191,0.5)]" />
                         <div>
-                            <h1 className="font-bold text-sm text-white tracking-tight leading-tight">{profile?.full_name || 'ClinicaFacil'}</h1>
+                            <h1 className="font-bold text-base text-white tracking-tight leading-tight"><LumenLogoText light={true} /></h1>
                             <p className="text-[10px] text-teal-400 font-black uppercase tracking-widest">
+                                {profile?.full_name ? `${profile.full_name.split(' ')[0]} | ` : ''}
                                 {profile?.role === 'admin' ? 'ADMINISTRADOR' : profile?.role === 'doctor' ? 'MÉDICO' : 'RECEPÇÃO'}
                             </p>
                         </div>
@@ -386,11 +387,11 @@ const MobileHeader = React.memo(() => {
             </button>
 
             <div className="flex items-center gap-2">
-                <div className="bg-teal-500 text-white p-1.5 rounded-lg font-bold text-sm shadow-lg shadow-teal-900/20">CF</div>
-                <span className="font-bold text-white tracking-tight">ClinicaFacil</span>
+                <LumenIcon size={22} className="drop-shadow-[0_0_6px_rgba(45,212,191,0.5)]" />
+                <span className="font-bold text-lg text-white tracking-tight"><LumenLogoText light={true} /></span>
             </div>
 
-            <NotificationBell />
+            <NotificationBell variant="dark" />
         </header>
     );
 });

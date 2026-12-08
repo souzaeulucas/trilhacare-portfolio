@@ -1,0 +1,20 @@
+<svg width="256" height="256" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M24 2L28.6 15.6L42.2 20.2L28.6 24.8L24 38.4L19.4 24.8L5.8 20.2L19.4 15.6L24 2Z" fill="url(#lumen_paint0)"/>
+    <path d="M38 28L40.3 33.8L46.1 36.1L40.3 38.4L38 44.2L35.7 38.4L29.9 36.1L35.7 33.8L38 28Z" fill="url(#lumen_paint1)"/>
+    <path d="M10 32L11.5 35.8L15.3 37.3L11.5 38.8L10 42.6L8.5 38.8L4.7 37.3L8.5 35.8L10 32Z" fill="url(#lumen_paint2)"/>
+    
+    <defs>
+        <linearGradient id="lumen_paint0" x1="24" y1="2" x2="24" y2="38.4" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#2DD4BF"/>
+            <stop offset="1" stop-color="#0284C7"/>
+        </linearGradient>
+        <linearGradient id="lumen_paint1" x1="38" y1="28" x2="38" y2="44.2" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#38BDF8"/>
+            <stop offset="1" stop-color="#4F46E5"/>
+        </linearGradient>
+        <linearGradient id="lumen_paint2" x1="10" y1="32" x2="10" y2="42.6" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#34D399"/>
+            <stop offset="1" stop-color="#059669"/>
+        </linearGradient>
+    </defs>
+</svg>

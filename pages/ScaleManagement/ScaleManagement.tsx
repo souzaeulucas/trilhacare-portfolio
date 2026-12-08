@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '../../services/supabase';
 import { Medico, DoctorBaseSchedule, DoctorScheduleException, Especialidade } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
@@ -49,6 +49,7 @@ import {
 import { ptBR } from 'date-fns/locale';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, TRILHACARE_PDF_COLORS } from '../../utils/pdfBranding';
 import { includesNormalized } from '../../utils/string';
 import ConfirmModal from '../../components/ConfirmModal';
 
@@ -74,6 +75,31 @@ const ScaleManagement: React.FC = () => {
     const [globalSearchQuery, setGlobalSearchQuery] = useState('');
     const [isFilterOpen, setIsFilterOpen] = useState(false);
     const [isExportOpen, setIsExportOpen] = useState(false);
+    const filterDropdownRef = useRef<HTMLDivElement>(null);
+    const exportDropdownRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const handleClickOutside = (e: MouseEvent) => {
+            if (filterDropdownRef.current && !filterDropdownRef.current.contains(e.target as Node)) {
+                setIsFilterOpen(false);
+            }
+            if (exportDropdownRef.current && !exportDropdownRef.current.contains(e.target as Node)) {
+                setIsExportOpen(false);
+            }
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setIsFilterOpen(false);
+                setIsExportOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, []);
     const [confirmModal, setConfirmModal] = useState<{
         isOpen: boolean;
         title: string;
@@ -142,41 +168,14 @@ const ScaleManagement: React.FC = () => {
             link.click();
             document.body.removeChild(link);
         } else if (type === 'pdf') {
+            await ensurePdfAssets();
             const doc = new jsPDF({ orientation: 'landscape' });
-            const pageWidth = doc.internal.pageSize.getWidth();
 
-            // Try to load logo
-            const img = new Image();
-            img.src = '/logo_uam.png';
-            await new Promise((resolve) => {
-                img.onload = resolve;
-                img.onerror = resolve;
+            const dateStr = format(new Date(), "dd 'de' MMMM 'de' yyyy", { locale: ptBR }).toUpperCase();
+            const startY = drawTrilhaCarePdfHeader(doc, {
+                title: 'Escala Médica',
+                subtitle: `EMISSÃO: ${dateStr}`
             });
-
-            // Header Box - Teal Theme
-            doc.setFillColor(13, 148, 136); // teal-600
-            doc.rect(0, 0, pageWidth, 40, 'F');
-
-            if (img.complete && img.naturalWidth > 0) {
-                const imgWidth = img.naturalWidth;
-                const imgHeight = img.naturalHeight;
-                const ratio = imgWidth / imgHeight;
-                const targetHeight = 22;
-                const targetWidth = targetHeight * ratio;
-                doc.addImage(img, 'PNG', 15, 9, targetWidth, targetHeight);
-            }
-
-            // Title and Metadata in Header
-            doc.setTextColor(255, 255, 255);
-            doc.setFontSize(24);
-            doc.setFont("helvetica", "bold");
-            doc.text("ESCALA MÉDICA", pageWidth - 15, 20, { align: 'right' });
-
-            doc.setFontSize(10);
-            doc.setFont("helvetica", "normal");
-            doc.setTextColor(204, 251, 241); // teal-100
-            const dateStr = format(new Date(), "dd 'de' MMMM 'de' yyyy", { locale: ptBR });
-            doc.text(`Gerado em: ${dateStr}`, pageWidth - 15, 28, { align: 'right' });
 
             const tableRows: any[] = [];
             const sortedDays = daysOfWeek.sort((a, b) => a.id - b.id);
@@ -242,17 +241,17 @@ const ScaleManagement: React.FC = () => {
             autoTable(doc, {
                 head: [['PROFISSIONAL', 'ESPECIALIDADE', 'LOCALIZAÇÃO', 'HORÁRIO', 'OBSERVAÇÃO']],
                 body: tableRows,
-                startY: 50,
+                startY: startY + 2,
                 theme: 'grid',
                 styles: {
                     fontSize: 8,
                     cellPadding: 4,
-                    lineColor: [204, 214, 224], // Lighter lines
+                    lineColor: TRILHACARE_PDF_COLORS.border,
                     lineWidth: 0.05,
                     font: "helvetica"
                 },
                 headStyles: {
-                    fillColor: [17, 94, 89], // teal-800
+                    fillColor: TRILHACARE_PDF_COLORS.tableHeadFill,
                     textColor: [255, 255, 255],
                     fontStyle: 'bold',
                     halign: 'left',
@@ -306,19 +305,7 @@ const ScaleManagement: React.FC = () => {
                 margin: { bottom: 20 }
             });
 
-            // Footer
-            const totalPages = (doc as any).internal.getNumberOfPages();
-            for (let i = 1; i <= totalPages; i++) {
-                doc.setPage(i);
-                doc.setFontSize(8);
-                doc.setTextColor(148, 163, 184);
-                doc.text(
-                    `Clínica Fácil - Sistema de Gestão Inteligente | Página ${i} de ${totalPages}`,
-                    pageWidth / 2,
-                    doc.internal.pageSize.getHeight() - 10,
-                    { align: 'center' }
-                );
-            }
+            drawTrilhaCarePdfFooters(doc);
 
             // Open in new tab instead of direct download
             window.open(doc.output('bloburl'), '_blank');
@@ -602,133 +589,134 @@ const ScaleManagement: React.FC = () => {
     }, [baseSchedules, globalSearchQuery, doctors, specialties]);
 
     return (
-        <div className="max-w-screen-2xl mx-auto px-4 py-8 pb-32">
-            {/* Header */}
-            <div className="mb-10 flex flex-col md:flex-row md:items-end justify-between gap-6">
-                <div className="space-y-1">
+        <div className="max-w-screen-2xl mx-auto px-2 py-2 pb-24">
+            {/* Header Liquid Glass */}
+            <div className="glass-panel p-5 rounded-3xl mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-20">
+                <div className="space-y-1 shrink-0">
                     <div className="flex items-center gap-3">
-                        <div className="w-12 h-12 bg-teal-500 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-teal-500/20">
-                            <LayoutGrid size={28} />
+                        <div className="w-10 h-10 bg-gradient-to-br from-teal-500 to-emerald-600 rounded-2xl flex items-center justify-center text-white shadow-md shadow-teal-500/25">
+                            <LayoutGrid size={21} />
                         </div>
                         <div>
-                            <h1 className="text-3xl font-black text-slate-800 tracking-tight">Escala Médica</h1>
-                            <p className="text-slate-500 text-sm font-medium italic uppercase tracking-widest text-[10px]">Visão consolidada de salas e horários</p>
+                            <h1 className="text-xl md:text-2xl font-extrabold text-slate-900 tracking-tight">Escala Médica</h1>
+                            <p className="text-slate-500 font-semibold uppercase tracking-widest text-[9.5px]">Visão consolidada de salas e horários</p>
                         </div>
                     </div>
                 </div>
 
-                <div className="flex-1 max-w-full lg:max-w-2xl mx-0 lg:mx-6 mt-4 lg:mt-0 order-last lg:order-none w-full">
+                <div className="flex-1 max-w-full lg:max-w-xl mx-0 lg:mx-4 order-last lg:order-none w-full">
                     <div className="relative group">
-                        <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-teal-500 transition-colors" size={20} />
+                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-teal-500 transition-colors" size={17} />
                         <input
                             type="text"
                             placeholder="Busca por médico, especialidade ou sala..."
                             value={globalSearchQuery}
                             onChange={(e) => setGlobalSearchQuery(e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-2xl pl-12 pr-6 py-4 font-bold text-slate-700 outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all shadow-sm text-base"
+                            className="w-full bg-white border border-slate-200/80 rounded-xl pl-10 pr-4 py-2.5 font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all shadow-2xs text-xs"
                         />
                     </div>
                 </div>
 
-                <div className="flex gap-3 items-center">
+                <div className="flex gap-3 items-center relative z-30">
                     {/* Custom Filter Dropdown */}
-                    <div className="relative z-20">
+                    <div className="relative" ref={filterDropdownRef}>
                         <button
-                            onClick={() => setIsFilterOpen(!isFilterOpen)}
-                            className={`flex items-center gap-3 pl-4 pr-6 py-3.5 bg-white border border-slate-200 rounded-2xl outline-none font-bold text-slate-700 text-sm shadow-sm transition-all
-                                ${isFilterOpen ? 'border-indigo-500 ring-2 ring-indigo-100' : 'hover:border-indigo-300'}
-                            `}
+                            type="button"
+                            onClick={() => {
+                                setIsExportOpen(false);
+                                setIsFilterOpen(prev => !prev);
+                            }}
+                            className={`glass-panel flex items-center gap-3 pl-4 pr-5 py-3 rounded-2xl outline-none font-bold text-slate-700 text-sm transition-all cursor-pointer ${
+                                isFilterOpen ? 'border-indigo-500/70' : 'hover:border-indigo-400/50'
+                            }`}
                         >
-                            <Filter className="text-indigo-500" size={18} />
+                            <Filter className="text-indigo-500" size={17} />
                             <span>
                                 {selectedDayFilter === 'all'
                                     ? 'Todos os Dias'
                                     : daysOfWeek.find(d => d.id === selectedDayFilter)?.label}
                             </span>
-                            <ChevronDown size={16} className={`text-slate-400 transition-transform ${isFilterOpen ? 'rotate-180' : ''}`} />
+                            <ChevronDown size={16} className={`text-slate-400 transition-transform duration-200 ${isFilterOpen ? 'rotate-180 text-indigo-500' : ''}`} />
                         </button>
 
                         {/* Dropdown Menu */}
                         {isFilterOpen && (
-                            <>
-                                <div className="fixed inset-0 z-10" onClick={() => setIsFilterOpen(false)} />
-                                <div className="absolute top-[110%] left-0 min-w-[200px] bg-white rounded-2xl border border-slate-100 shadow-2xl z-20 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+                            <div className="absolute top-[110%] left-0 min-w-[210px] glass-dropdown lumen-modal-enter rounded-2xl z-[110] overflow-hidden p-1.5 space-y-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedDayFilter('all');
+                                        setIsFilterOpen(false);
+                                    }}
+                                    className={`lumen-dropdown-item w-full px-3.5 py-2.5 text-left font-bold text-xs sm:text-sm rounded-xl transition-all cursor-pointer ${
+                                        selectedDayFilter === 'all' ? 'lumen-dropdown-item-active' : 'text-slate-700'
+                                    }`}
+                                >
+                                    Todos os Dias
+                                </button>
+                                <div className="h-px bg-slate-200/40 mx-2 my-1" />
+                                {daysOfWeek.map(d => (
                                     <button
+                                        key={d.id}
+                                        type="button"
                                         onClick={() => {
-                                            setSelectedDayFilter('all');
+                                            setSelectedDayFilter(d.id);
                                             setIsFilterOpen(false);
                                         }}
-                                        className={`w-full px-5 py-3 text-left font-bold text-sm transition-all
-                                            ${selectedDayFilter === 'all'
-                                                ? 'bg-indigo-600 text-white'
-                                                : 'text-slate-700 hover:bg-slate-50'}
-                                        `}
+                                        className={`lumen-dropdown-item w-full px-3.5 py-2.5 text-left font-bold text-xs sm:text-sm rounded-xl transition-all cursor-pointer ${
+                                            selectedDayFilter === d.id ? 'lumen-dropdown-item-active' : 'text-slate-700'
+                                        }`}
                                     >
-                                        Todos os Dias
+                                        {d.label}
                                     </button>
-                                    <div className="h-px bg-slate-100 mx-2" />
-                                    {daysOfWeek.map(d => (
-                                        <button
-                                            key={d.id}
-                                            onClick={() => {
-                                                setSelectedDayFilter(d.id);
-                                                setIsFilterOpen(false);
-                                            }}
-                                            className={`w-full px-5 py-3 text-left font-bold text-sm transition-all
-                                                ${selectedDayFilter === d.id
-                                                    ? 'bg-indigo-50 text-indigo-700'
-                                                    : 'text-slate-600 hover:bg-slate-50 hover:text-indigo-600'}
-                                            `}
-                                        >
-                                            {d.label}
-                                        </button>
-                                    ))}
-                                </div>
-                            </>
+                                ))}
+                            </div>
                         )}
                     </div>
 
                     {/* Export Dropdown */}
-                    <div className="relative z-20">
+                    <div className="relative" ref={exportDropdownRef}>
                         <button
-                            onClick={() => setIsExportOpen(!isExportOpen)}
-                            className={`flex items-center gap-2 px-5 py-3.5 rounded-2xl font-bold transition-all
-                                ${isExportOpen ? 'bg-slate-200 text-slate-800' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'}
-                            `}
+                            type="button"
+                            onClick={() => {
+                                setIsFilterOpen(false);
+                                setIsExportOpen(prev => !prev);
+                            }}
+                            className={`glass-panel flex items-center gap-2 px-4 py-3 rounded-2xl font-bold text-sm text-slate-700 transition-all cursor-pointer ${
+                                isExportOpen ? 'border-indigo-500/70' : 'hover:border-indigo-400/50'
+                            }`}
                             title="Exportar"
                         >
-                            <Download size={20} />
+                            <Download size={18} className="text-indigo-500" />
                             <span className="hidden leading-none md:inline">Exportar</span>
-                            <ChevronDown size={14} className={`transition-transform ${isExportOpen ? 'rotate-180' : ''}`} />
+                            <ChevronDown size={14} className={`text-slate-400 transition-transform duration-200 ${isExportOpen ? 'rotate-180 text-indigo-500' : ''}`} />
                         </button>
 
                         {isExportOpen && (
-                            <>
-                                <div className="fixed inset-0 z-10" onClick={() => setIsExportOpen(false)} />
-                                <div className="absolute top-[110%] right-0 min-w-[180px] bg-white rounded-2xl border border-slate-100 shadow-xl z-20 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
-                                    <button
-                                        onClick={() => {
-                                            handleExport('csv');
-                                            setIsExportOpen(false);
-                                        }}
-                                        className="w-full px-5 py-3 text-left font-bold text-sm text-slate-600 hover:bg-slate-50 hover:text-indigo-600 flex items-center gap-3 transition-all"
-                                    >
-                                        <FileSpreadsheet size={16} />
-                                        Excel (CSV)
-                                    </button>
-                                    <div className="h-px bg-slate-50 mx-2" />
-                                    <button
-                                        onClick={() => {
-                                            handleExport('pdf');
-                                            setIsExportOpen(false);
-                                        }}
-                                        className="w-full px-5 py-3 text-left font-bold text-sm text-slate-600 hover:bg-slate-50 hover:text-indigo-600 flex items-center gap-3 transition-all"
-                                    >
-                                        <StickyNote size={16} /> {/* Using StickyNote as a placeholder for PDF/Document icon if FileText isn't available, or reuse an icon */}
-                                        Relatório PDF
-                                    </button>
-                                </div>
-                            </>
+                            <div className="absolute top-[110%] right-0 min-w-[190px] glass-dropdown lumen-modal-enter rounded-2xl z-[110] overflow-hidden p-1.5 space-y-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        handleExport('csv');
+                                        setIsExportOpen(false);
+                                    }}
+                                    className="lumen-dropdown-item w-full px-3.5 py-2.5 text-left font-bold text-xs sm:text-sm text-slate-700 rounded-xl flex items-center gap-2.5 transition-all cursor-pointer"
+                                >
+                                    <FileSpreadsheet size={15} className="text-emerald-500" />
+                                    <span>Excel (CSV)</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        handleExport('pdf');
+                                        setIsExportOpen(false);
+                                    }}
+                                    className="lumen-dropdown-item w-full px-3.5 py-2.5 text-left font-bold text-xs sm:text-sm text-slate-700 rounded-xl flex items-center gap-2.5 transition-all cursor-pointer"
+                                >
+                                    <StickyNote size={15} className="text-rose-500" />
+                                    <span>Relatório PDF</span>
+                                </button>
+                            </div>
                         )}
                     </div>
                     <button
@@ -778,17 +766,17 @@ const ScaleManagement: React.FC = () => {
                         <div key={day.id} className="relative">
                             {/* Day Header */}
                             <div
-                                className="sticky top-0 z-10 bg-[#F3F4F6] py-4 flex items-center gap-4 border-b border-slate-100 cursor-pointer group/header"
+                                className="sticky top-2 z-10 glass-panel px-5 py-3.5 rounded-2xl flex items-center gap-4 cursor-pointer group/header"
                                 onClick={() => toggleDayCollapse(day.id)}
                             >
-                                <div className="w-2 h-8 bg-teal-500 rounded-full transition-all group-hover/header:h-10 group-hover/header:bg-teal-600"></div>
-                                <h2 className="text-2xl font-black text-slate-800 tracking-tight uppercase flex items-center gap-3">
+                                <div className="w-1.5 h-7 bg-gradient-to-b from-teal-400 to-violet-500 rounded-full transition-all group-hover/header:h-9"></div>
+                                <h2 className="text-xl md:text-2xl font-black text-slate-800 tracking-tight uppercase flex items-center gap-3">
                                     {day.label}
-                                    <div className={`p-1 rounded-lg bg-slate-200 text-slate-500 transition-transform duration-300 ${collapsedDays.includes(day.id) ? '-rotate-90' : 'rotate-0'}`}>
-                                        <ChevronDown size={20} />
+                                    <div className={`p-1 rounded-lg bg-slate-100/80 text-slate-500 transition-transform duration-300 ${collapsedDays.includes(day.id) ? '-rotate-90' : 'rotate-0'}`}>
+                                        <ChevronDown size={18} />
                                     </div>
                                 </h2>
-                                <div className="h-px flex-1 bg-slate-200"></div>
+                                <div className="h-px flex-1 bg-slate-300/35"></div>
                             </div>
 
                             {/* Periods Grid */}
@@ -817,8 +805,8 @@ const ScaleManagement: React.FC = () => {
                                                         items.map(s => (
                                                             <div
                                                                 key={s.id}
-                                                                className={`group relative bg-white border-2 p-6 rounded-3xl shadow-sm hover:shadow-2xl hover:-translate-y-1 transition-all
-                                ${s.service_type === 'SUS' ? 'border-emerald-100' : 'border-indigo-50'}
+                                                                className={`group relative glass-card glass-card-hover border p-6 rounded-3xl transition-all
+                                ${s.service_type === 'SUS' ? 'border-teal-200/50' : 'border-indigo-200/50'}
                               `}
                                                             >
                                                                 {/* Header Card */}
@@ -830,14 +818,14 @@ const ScaleManagement: React.FC = () => {
                                                                             </div>
                                                                             <h4 className="font-black text-slate-900 text-base leading-tight tracking-tight line-clamp-2 break-words max-w-[140px]">{getDoctorName(s.doctor_id)}</h4>
                                                                         </div>
-                                                                        <div className="flex items-center gap-2 flex-wrap">
+                                                                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
                                                                             {getDoctorSpecialty(s.doctor_id) && (
-                                                                                <span className="text-[10px] bg-slate-100 text-slate-800 px-3 py-1 rounded-full font-black uppercase tracking-[0.05em] border border-slate-200">
+                                                                                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[9.5px] font-bold uppercase tracking-wider bg-indigo-50/85 text-indigo-700 border border-indigo-200/60">
                                                                                     {getDoctorSpecialty(s.doctor_id)}
                                                                                 </span>
                                                                             )}
                                                                             {s.service_type === 'SUS' && (
-                                                                                <span className="text-[9px] bg-emerald-500 text-white px-2 py-1 rounded-md font-black uppercase tracking-widest shadow-sm">
+                                                                                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider bg-teal-100/75 text-teal-700 border border-teal-200/70">
                                                                                     SUS
                                                                                 </span>
                                                                             )}
@@ -923,7 +911,7 @@ const ScaleManagement: React.FC = () => {
                         <ShieldAlert className="text-amber-600 shrink-0 mt-1" size={24} />
                         <div>
                             <h3 className="text-amber-900 font-bold text-lg">Gerenciamento de Exceções</h3>
-                            <p className="text-amber-800/80 text-sm mt-1 leading-relaxed">
+                            <p className="text-amber-800 text-sm mt-1 leading-relaxed">
                                 Cadastre aqui dias específicos que fogem à regra da escala semanal.
                                 Ex: Feriados (bloqueio de agenda), Férias, ou um dia extra de atendimento.
                             </p>
@@ -982,7 +970,7 @@ const ScaleManagement: React.FC = () => {
             {/* Modal de Cadastro/Edição */}
             {isModalOpen && (
                 <div
-                    className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-300"
+                    className="fixed inset-0 z-[200] flex items-center justify-center p-4 glass-modal-backdrop lumen-backdrop-enter"
                     onClick={(e) => {
                         if (e.target === e.currentTarget) setIsModalOpen(false);
                     }}
@@ -990,16 +978,24 @@ const ScaleManagement: React.FC = () => {
                         if (e.key === 'Escape') setIsModalOpen(false);
                     }}
                     tabIndex={-1}
-                /* 
-                   Note: For this div to actually catch onKeyDown immediately, it needs focus.
-                   However, the useEffect method is more robust for global ESC listening.
-                   Let's add a global listener instead in a useEffect.
-                */
                 >
-                    <div className="bg-white w-full max-w-xl max-h-[85vh] flex flex-col rounded-[2.5rem] shadow-2xl scale-in-95 animate-in duration-300 border border-white/20">
+                    <div
+                        className="glass-modal lumen-modal-enter w-full max-w-xl max-h-[85vh] flex flex-col rounded-[2.5rem] overflow-hidden"
+                        onKeyDown={(e) => {
+                            if (e.key !== 'Enter' || e.defaultPrevented || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+                            const target = e.target as HTMLElement | null;
+                            if (!target || ['TEXTAREA', 'BUTTON', 'A'].includes(target.tagName)) return;
+                            if (e.currentTarget.querySelector('.glass-dropdown')) return;
+                            const form = document.getElementById('scale-form') as HTMLFormElement | null;
+                            if (form) {
+                                e.preventDefault();
+                                form.requestSubmit();
+                            }
+                        }}
+                    >
 
                         {/* Header (Fixed) */}
-                        <div className="p-8 pb-4 border-b border-slate-100 flex-shrink-0">
+                        <div className="p-8 pb-4 glass-modal-header flex-shrink-0">
                             <div className="flex justify-between items-center">
                                 <div className="flex items-center gap-4">
                                     <div className="w-12 h-12 bg-slate-900 text-teal-400 rounded-2xl flex items-center justify-center shadow-xl">
@@ -1066,7 +1062,7 @@ const ScaleManagement: React.FC = () => {
                                         />
 
                                         {showDocDropdown && (
-                                            <div className="absolute z-[210] top-[110%] left-0 right-0 bg-white border border-slate-200 rounded-2xl shadow-2xl max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-2 duration-200">
+                                            <div className="absolute z-[210] top-[110%] left-0 right-0 glass-dropdown rounded-2xl max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-2 duration-200">
                                                 {filteredDoctorsInModal.map((d, index) => (
                                                     <button
                                                         key={d.id}
@@ -1266,7 +1262,7 @@ const ScaleManagement: React.FC = () => {
                         </div>
 
                         {/* Footer (Fixed) */}
-                        <div className="p-8 pt-4 border-t border-slate-100 flex-shrink-0 bg-white z-10">
+                        <div className="p-8 pt-4 border-t border-slate-100 flex-shrink-0 glass-modal-header z-10">
                             <div className="flex gap-4">
                                 <button
                                     type="button"
@@ -1295,7 +1291,7 @@ const ScaleManagement: React.FC = () => {
                     </div>
                 </div>
             )}
-            
+
             <ConfirmModal
                 isOpen={confirmModal.isOpen}
                 onClose={() => setConfirmModal({ ...confirmModal, isOpen: false })}

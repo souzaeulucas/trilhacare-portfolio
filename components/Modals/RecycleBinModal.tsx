@@ -156,14 +156,14 @@ const RecycleBinModal: React.FC<RecycleBinModalProps> = ({ isOpen, onClose, onRe
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6">
             <div 
-                className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300"
+                className="absolute inset-0 glass-modal-backdrop lumen-backdrop-enter"
                 onClick={() => !actionLoading && onClose()}
             />
             
-            <div className="bg-white w-full max-w-5xl h-[85vh] rounded-[2.5rem] shadow-2xl flex flex-col relative z-10 animate-in zoom-in-95 duration-300 overflow-hidden">
+            <div className="glass-modal lumen-modal-enter w-full max-w-5xl h-[85vh] rounded-[2.5rem] flex flex-col relative z-10 overflow-hidden">
                 
                 {/* Header */}
-                <div className="p-6 md:p-8 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-6 bg-slate-50/50">
+                <div className="p-6 md:p-8 glass-modal-header flex flex-col md:flex-row md:items-center justify-between gap-6">
                     <div className="flex items-center gap-4">
                         <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0 border border-rose-200">
                             <Trash2 size={28} />

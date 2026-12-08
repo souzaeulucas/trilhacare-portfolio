@@ -48,29 +48,41 @@ const ConfirmModal: React.FC<ConfirmModalProps> = ({
     const currentColors = colors[type];
     const [isLoading, setIsLoading] = React.useState(false);
 
-    // Handle ESC key
+    // Handle ESC & Enter keys
     React.useEffect(() => {
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape' && isOpen) {
+        const handleKeyDown = async (event: KeyboardEvent) => {
+            if (!isOpen) return;
+            if (event.key === 'Escape') {
                 onClose();
+            } else if (event.key === 'Enter' && !isLoading) {
+                const activeEl = document.activeElement as HTMLElement | null;
+                if (activeEl && activeEl.tagName === 'BUTTON' && activeEl.textContent?.trim() === cancelText) return;
+                event.preventDefault();
+                try {
+                    setIsLoading(true);
+                    await onConfirm();
+                    onClose();
+                } finally {
+                    setIsLoading(false);
+                }
             }
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, onClose]);
+    }, [isOpen, isLoading, onClose, onConfirm, cancelText]);
 
     return (
         <Portal>
-            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <div data-confirm-modal="true" className="fixed inset-0 z-[10010] flex items-center justify-center p-4">
                 {/* Backdrop */}
                 <div
-                    className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300"
+                    className="absolute inset-0 glass-modal-backdrop lumen-backdrop-enter"
                     onClick={!isLoading ? (onBackdropClick || onClose) : undefined}
                 />
 
                 {/* Modal Content */}
                 <div
-                    className="relative w-full max-w-sm bg-white rounded-[2.5rem] shadow-2xl overflow-visible animate-in zoom-in-95 fade-in duration-300"
+                    className="relative w-full max-w-sm glass-modal lumen-modal-enter rounded-[2.5rem] overflow-visible"
                     onClick={(e) => e.stopPropagation()}
                 >
                     <div className="p-8">

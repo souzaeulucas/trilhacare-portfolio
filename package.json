@@ -1,5 +1,5 @@
 {
-  "name": "clinicafacil---sistema-de-agendamento",
+  "name": "lumen---sistema-de-agendamento",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "NODE_OPTIONS=--max-old-space-size=4096 vite build",
     "preview": "vite preview",
-    "sync": "powershell -ExecutionPolicy Bypass -File ./sync.ps1"
+    "sync": "powershell -ExecutionPolicy Bypass -File ./scripts/sync.ps1",
+    "backup": "node scripts/backup.mjs",
+    "keep-alive": "node scripts/keep_alive.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.48.1",
@@ -16,6 +18,7 @@
     "jspdf": "^3.0.4",
     "jspdf-autotable": "^5.0.2",
     "lucide-react": "^0.562.0",
+    "pg": "^8.22.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-router-dom": "^7.11.0",

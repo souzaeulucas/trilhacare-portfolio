@@ -19,7 +19,19 @@ interface Doctor {
 
 interface FormPrimeiraConsultaProps {
   initialData?: any;
-  onSuccess?: () => void;
+  syncedDraft?: {
+    nonce: number;
+    patientId: string;
+    patientName: string;
+    cpf: string;
+    phone: string;
+    phone2: string;
+    birthDate: string;
+    is_sus: boolean;
+    condition?: string;
+    notes: string;
+  } | null;
+  onSuccess?: (createdId?: string, createdDate?: string, createdStatus?: string) => void;
   isModal?: boolean;
 }
 
@@ -36,8 +48,9 @@ interface SelectionRow {
   filteredDoctors: Doctor[];
 }
 
-const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData, onSuccess, isModal }) => {
+const FormPrimeiraConsulta = React.forwardRef<any, FormPrimeiraConsultaProps>(({ initialData, syncedDraft, onSuccess, isModal }, ref) => {
   const { addToast } = useToast();
+
   const [loading, setLoading] = useState(false);
   const [specialties, setSpecialties] = useState<Especialidade[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -58,6 +71,16 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
   }]);
 
   // Patient and metadata state
+  const [confirmConflictModal, setConfirmConflictModal] = useState<{
+    isOpen: boolean;
+    appointment: any;
+    onConfirm: () => void;
+  }>({ isOpen: false, appointment: null, onConfirm: () => {} });
+
+  React.useImperativeHandle(ref, () => ({
+    getFormData: () => formData
+  }));
+
   const [formData, setFormData] = useState({
     patientId: '',
     patientName: '',
@@ -73,8 +96,53 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
     is_internal_referral: false
   });
 
+  const calculatedAge = React.useMemo(() => {
+    if (!formData.birthDate) return null;
+    try {
+      const birth = new Date(formData.birthDate);
+      const today = new Date();
+      let age = today.getFullYear() - birth.getFullYear();
+      const m = today.getMonth() - birth.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
+        age--;
+      }
+      return age;
+    } catch (e) {
+      return null;
+    }
+  }, [formData.birthDate]);
+
   const [showPhone2, setShowPhone2] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
+
+  // Sincroniza dados do paciente/observações quando usuário troca de aba no modal
+  useEffect(() => {
+    if (!syncedDraft) return;
+    setFormData(prev => ({
+      ...prev,
+      patientId: syncedDraft.patientId || prev.patientId,
+      patientName: syncedDraft.patientName || prev.patientName,
+      cpf: syncedDraft.cpf || prev.cpf,
+      phone: syncedDraft.phone || prev.phone,
+      phone2: syncedDraft.phone2 || prev.phone2,
+      birthDate: syncedDraft.birthDate || prev.birthDate,
+      is_sus: syncedDraft.is_sus,
+      condition: (syncedDraft.condition as any) || prev.condition,
+      notes: syncedDraft.notes || prev.notes
+    }));
+    if (syncedDraft.phone2) setShowPhone2(true);
+  }, [syncedDraft?.nonce]);
+  const [patientAbsences, setPatientAbsences] = useState<{ [key: string]: number }>({});
+  const [duplicateAlerts, setDuplicateAlerts] = useState<Array<{
+    appointmentId: string;
+    specialtyId: string;
+    specialtyName: string;
+    doctorName?: string;
+    date: string;
+    status: string;
+    pos: number;
+    total: number;
+  }>>([]);
   const [showSusExclusive, setShowSusExclusive] = useState(false);
   const [isPatientModalOpen, setIsPatientModalOpen] = useState(false);
 
@@ -88,7 +156,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
     return specialties.filter(s =>
       includesNormalized(s.name, search) &&
       !alreadySelectedIds.includes(s.id) &&
-      (!s.is_sus_exclusive || showSusExclusive || formData.is_sus)
+      (!s.is_sus_exclusive || showSusExclusive)
     );
   };
 
@@ -101,6 +169,152 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
   useEffect(() => {
     fetchData();
   }, []);
+
+  useEffect(() => {
+    if (!formData.patientId) {
+      setPatientAbsences({});
+      return;
+    }
+    const fetchPatientAbsences = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('appointments')
+          .select('specialty_id')
+          .eq('patient_id', formData.patientId)
+          .eq('status', 'absent')
+          .is('deleted_at', null);
+        if (!error && data) {
+          const counts: { [key: string]: number } = {};
+          data.forEach((a: any) => {
+            if (a.specialty_id) {
+              counts[a.specialty_id] = (counts[a.specialty_id] || 0) + 1;
+            }
+          });
+          setPatientAbsences(counts);
+        }
+      } catch (err) {
+        console.error('Error fetching patient absences:', err);
+      }
+    };
+    fetchPatientAbsences();
+  }, [formData.patientId]);
+
+  const computeQueuePositionForEntry = async (appointmentId: string, specialtyId: string, status: string) => {
+    try {
+      let q = supabase
+        .from('appointments')
+        .select('id, status, is_internal_referral, date, created_at')
+        .eq('specialty_id', specialtyId)
+        .eq('type', 'Primeira Consulta')
+        .is('deleted_at', null);
+
+      if (status === 'waiting_sus') {
+        q = q.eq('status', 'waiting_sus');
+      } else {
+        q = q.in('status', ['scheduled', 'urgent', 'try_sooner']);
+      }
+
+      const { data: queue } = await q;
+      if (!queue || queue.length === 0) return { pos: 1, total: 1 };
+
+      const getPriorityRank = (item: { status?: string; is_internal_referral?: boolean }) => {
+        if (item.status === 'try_sooner') return 3;
+        if (item.is_internal_referral) return 2;
+        if (item.status === 'urgent') return 1;
+        return 0;
+      };
+      queue.sort((a: any, b: any) => {
+        const rankDiff = getPriorityRank(b) - getPriorityRank(a);
+        if (rankDiff !== 0) return rankDiff;
+        const dateDiff = new Date(a.date).getTime() - new Date(b.date).getTime();
+        if (dateDiff !== 0) return dateDiff;
+        const createdDiff = (a.created_at ? new Date(a.created_at).getTime() : 0) - (b.created_at ? new Date(b.created_at).getTime() : 0);
+        if (createdDiff !== 0) return createdDiff;
+        return (a.id || '').localeCompare(b.id || '');
+      });
+
+      const idx = queue.findIndex((item: any) => item.id === appointmentId);
+      return { pos: idx === -1 ? queue.length : idx + 1, total: queue.length };
+    } catch {
+      return { pos: 1, total: 1 };
+    }
+  };
+
+  const selectedSpecialtySignature = rows.map(r => r.specialtyId).filter(Boolean).join(',');
+
+  // Verificação em tempo real de duplicidade na lista de espera (por Paciente selecionado ou CPF digitado)
+  useEffect(() => {
+    let active = true;
+    const cleanCPF = formData.cpf.replace(/\D/g, '');
+    if (!selectedSpecialtySignature || (!formData.patientId && cleanCPF.length !== 11)) {
+      setDuplicateAlerts([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        let resolvedPatientId = formData.patientId;
+        if (!resolvedPatientId && cleanCPF.length === 11) {
+          const { data: cpfMatches } = await supabase
+            .from('patients')
+            .select('id')
+            .or(`cpf.eq.${formData.cpf},cpf.eq.${cleanCPF}`)
+            .limit(1);
+          if (cpfMatches && cpfMatches.length > 0) {
+            resolvedPatientId = cpfMatches[0].id;
+          }
+        }
+
+        if (!resolvedPatientId || !active) {
+          if (active) setDuplicateAlerts([]);
+          return;
+        }
+
+        let query = supabase
+          .from('appointments')
+          .select('id, specialty_id, doctor_id, date, status, doctors(name), specialty:specialties(name)')
+          .eq('patient_id', resolvedPatientId)
+          .is('deleted_at', null)
+          .is('treatment_plan_id', null)
+          .in('status', ['scheduled', 'urgent', 'waiting_sus', 'try_sooner']);
+
+        if (initialData?.id) {
+          query = query.neq('id', initialData.id);
+        }
+
+        const { data: pendingApts } = await query;
+        if (!active || !pendingApts) return;
+
+        const selectedSpecs = selectedSpecialtySignature.split(',');
+        const matches = pendingApts.filter((apt: any) => selectedSpecs.includes(apt.specialty_id));
+
+        const detailedAlerts = await Promise.all(
+          matches.map(async (apt: any) => {
+            const { pos, total } = await computeQueuePositionForEntry(apt.id, apt.specialty_id, apt.status);
+            return {
+              appointmentId: apt.id,
+              specialtyId: apt.specialty_id,
+              specialtyName: apt.specialty?.name || specialties.find(s => s.id === apt.specialty_id)?.name || 'Especialidade',
+              doctorName: apt.doctors?.name,
+              date: apt.date,
+              status: apt.status,
+              pos,
+              total
+            };
+          })
+        );
+
+        if (active) setDuplicateAlerts(detailedAlerts);
+      } catch (err) {
+        console.error('Erro ao verificar duplicidade na fila:', err);
+      }
+    }, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [formData.patientId, formData.cpf, selectedSpecialtySignature, initialData?.id, specialties]);
 
   useEffect(() => {
     if (initialData) {
@@ -254,6 +468,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
 
     // Check if any row has a specialty selected
     const validRows = rows.filter(r => r.specialtyId);
@@ -277,7 +492,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
     try {
       let patientId = formData.patientId || initialData?.patient_id;
 
-      if (initialData && patientId) {
+      if (initialData?.id && patientId) {
         const { error: updateError } = await supabase
           .from('patients')
           .update({
@@ -296,18 +511,11 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
           const { data: cpfResults } = await supabase
             .from('patients')
             .select('id, name, cpf, is_blocked')
-            .select('id, name, cpf, is_blocked')
             // Removendo aspas duplas desnecessárias que podem causar erro em algumas versões do PostgREST
             .or(`cpf.eq.${formData.cpf},cpf.eq.${cleanCPF}`);
 
           if (cpfResults && cpfResults.length > 0) {
             const existing = cpfResults[0];
-            if (existing.is_blocked) {
-              setIsBlocked(true);
-              addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
-              setLoading(false);
-              return;
-            }
             patientId = existing.id;
             addToast(`Paciente já cadastrado como ${existing.name}. Usando cadastro existente.`, 'success');
             const { error: patientUpdateError } = await supabase
@@ -323,24 +531,28 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
           const broadNameSearch = finalPatientName;
 
           const { data: nameResults } = await supabase
-            .from('patients')
-            .select('id, name, is_blocked')
-            .ilike('name', `%${broadNameSearch}%`)
-            .eq('phone', finalPhone);
+            .rpc('search_patients', { search_term: finalPatientName })
+            .select('id, name, is_blocked, phone');
 
-          if (nameResults && nameResults.length > 0) {
-            const matchedPatient = nameResults.find(p =>
-              normalizeString(p.name) === normalizeString(finalPatientName)
+          if (Array.isArray(nameResults) && nameResults.length > 0) {
+            const matchedPatient = nameResults.find((p: any) =>
+              normalizeString(p.name) === normalizeString(finalPatientName) &&
+              (!finalPhone || normalizeString(p.phone) === normalizeString(finalPhone))
             );
 
             if (matchedPatient) {
-              if (matchedPatient.is_blocked) {
-                setIsBlocked(true);
-                addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
-                setLoading(false);
-                return;
-              }
               patientId = matchedPatient.id;
+              await supabase
+                .from('patients')
+                .update({
+                  name: finalPatientName,
+                  phone: finalPhone,
+                  cpf: finalCPF,
+                  birth_date: formData.birthDate || null,
+                  condition: formData.condition,
+                  is_sus: formData.is_sus
+                })
+                .eq('id', patientId);
             }
           }
         }
@@ -378,31 +590,67 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
         }
       }
 
+      if (patientId) {
+        const { data: patientAbs } = await supabase
+          .from('appointments')
+          .select('specialty_id')
+          .eq('patient_id', patientId)
+          .eq('status', 'absent')
+          .is('deleted_at', null);
+
+        const counts: { [key: string]: number } = {};
+        if (patientAbs) {
+          patientAbs.forEach((a: any) => {
+            if (a.specialty_id) counts[a.specialty_id] = (counts[a.specialty_id] || 0) + 1;
+          });
+        }
+
+        const blockedRow = validRows.find(row => row.specialtyId && counts[row.specialtyId] >= 2);
+        if (blockedRow) {
+          const specName = specialties.find(s => s.id === blockedRow.specialtyId)?.name || 'esta especialidade';
+          setIsBlocked(true);
+          addToast(`Este paciente está bloqueado para agendamentos em ${specName} por excesso de faltas.`, 'error');
+          setLoading(false);
+          return;
+        }
+      }
+
       // Create appointments for each valid row
       const appointmentsPromises = validRows.map(async (row) => {
-        const { data: pendingAppointments } = await supabase
+        let dupQuery = supabase
           .from('appointments')
-          .select('id, specialty_id, doctor_id').is('deleted_at', null)
+          .select('id, specialty_id, doctor_id, status, date')
+          .is('deleted_at', null)
+          .is('treatment_plan_id', null)
           .eq('patient_id', patientId)
-          .in('status', ['scheduled', 'urgent'])
-          .neq('id', initialData?.id || '');
+          .in('status', ['scheduled', 'urgent', 'waiting_sus', 'try_sooner']);
 
-        const isDuplicate = pendingAppointments?.some(apt =>
+        if (initialData?.id) {
+          dupQuery = dupQuery.neq('id', initialData.id);
+        }
+
+        const { data: pendingAppointments } = await dupQuery;
+
+        const existingDup = pendingAppointments?.find(apt =>
           (apt.specialty_id === row.specialtyId && row.specialtyId !== '') ||
           (apt.doctor_id === row.doctorId && row.doctorId !== '')
         );
 
-        if (isDuplicate) {
-          const specName = specialties.find(s => s.id === row.specialtyId)?.name;
-          addToast(`Já existe agendamento pendente para ${specName}.`, 'warning');
+        if (existingDup) {
+          const specName = specialties.find(s => s.id === row.specialtyId)?.name || 'esta especialidade';
+          const { pos, total } = await computeQueuePositionForEntry(existingDup.id, existingDup.specialty_id, existingDup.status);
+          addToast(`Paciente já está na lista de espera de ${specName} (Posição #${pos} de ${total}).`, 'warning');
           return null;
         }
 
-        const dateISO = new Date(formData.selectedDate + 'T12:00:00').toISOString();
+        const initialDateOnly = initialData?.date ? initialData.date.split('T')[0] : null;
+        const dateISO = (initialData?.id && initialDateOnly === formData.selectedDate)
+          ? initialData.date
+          : new Date(formData.selectedDate + 'T12:00:00').toISOString();
 
         const spec = specialties.find(s => s.id === row.specialtyId);
         const isSusSpec = spec?.is_sus_exclusive;
-        const finalStatus = (isSusSpec || formData.is_sus) ? 'waiting_sus' : formData.status;
+        const finalStatus = isSusSpec ? 'waiting_sus' : formData.status;
 
         return {
           patient_id: patientId,
@@ -425,12 +673,25 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
         return;
       }
 
+      let createdId: string | undefined = initialData?.id;
+      let createdDate: string | undefined = initialData?.date;
+      let createdStatus: string | undefined = initialData?.status;
+
       if (initialData?.id) {
-        // Garantir que o payload nunca seja undefined para evitar erro de JSON
+        const fallbackSpecId = validRows.length > 0 ? validRows[0].specialtyId : (initialData.specialty_id || initialData.doctors?.specialty_id);
+        const fallbackSpec = specialties.find(s => s.id === fallbackSpecId);
+        const finalStatus = fallbackSpec?.is_sus_exclusive ? 'waiting_sus' : formData.status;
+        const initialDateOnly = initialData.date ? initialData.date.split('T')[0] : null;
+        const resolvedDateISO = initialDateOnly === formData.selectedDate
+          ? initialData.date
+          : new Date(formData.selectedDate + 'T12:00:00').toISOString();
+
         const updatePayload = appointmentsToInsert.length > 0 ? appointmentsToInsert[0] : {
-          status: (formData.is_sus) ? 'waiting_sus' : formData.status,
+          date: resolvedDateISO,
+          status: finalStatus,
           notes: formData.notes,
-          is_internal_referral: formData.is_internal_referral
+          is_internal_referral: formData.is_internal_referral,
+          is_sus: formData.is_sus || !!fallbackSpec?.is_sus_exclusive
         };
 
         const { error } = await supabase
@@ -438,16 +699,25 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
           .update(updatePayload)
           .eq('id', initialData.id);
         if (error) throw error;
+        createdDate = updatePayload.date;
+        createdStatus = finalStatus;
         addToast('Agendamento atualizado com sucesso!', 'success');
       } else if (appointmentsToInsert.length > 0) {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('appointments')
-          .insert(appointmentsToInsert);
+          .insert(appointmentsToInsert)
+          .select('id, date, status');
         if (error) throw error;
+        
+        if (data && data.length > 0) {
+            createdId = data[0].id;
+            createdDate = data[0].date;
+            createdStatus = data[0].status;
+        }
         addToast(`${appointmentsToInsert.length} agendamento(s) registrado(s)!`, 'success');
       }
 
-      if (onSuccess) onSuccess();
+      if (onSuccess) onSuccess(createdId, createdDate, createdStatus);
     } catch (error: any) {
       console.error('Error processing appointments:', error);
       addToast(`Erro ao processar agendamentos: ${error.message || 'Erro inesperado'}`, 'error');
@@ -456,12 +726,16 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
     }
   };
 
+  const hasBlockedSelection = rows.some(row => 
+    row.specialtyId && patientAbsences[row.specialtyId] >= 2
+  );
+
   return (
-    <form onSubmit={handleSubmit} className="animate-in fade-in slide-in-from-bottom-4 duration-500 pb-4">
+    <>
+    <form onSubmit={handleSubmit} className="animate-in fade-in slide-in-from-bottom-4 duration-500 pb-1">
       <fieldset disabled={loading} className="space-y-3 group-disabled:opacity-70 transition-opacity">
-        {/* Patient Data Section */}
         <div className="bg-white rounded-[1rem] shadow-sm border border-slate-200 z-[100] relative overflow-visible">
-          <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+          <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
             <h3 className="font-bold text-slate-700 text-xs uppercase tracking-wider flex items-center gap-2">
               <User size={14} className="text-teal-500" /> Identificação
             </h3>
@@ -483,6 +757,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                   {formData.patientId && (
                     <button
                       type="button"
+                      data-no-enter-submit
                       onClick={() => setIsPatientModalOpen(true)}
                       className="flex items-center gap-1 text-[9px] font-black text-indigo-600 hover:text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-lg transition-all uppercase tracking-tighter"
                     >
@@ -507,11 +782,9 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                       is_sus: !!patient.is_sus
                     }));
                     if (patient.is_blocked) {
-                      setIsBlocked(true);
-                      addToast('Paciente bloqueado.', 'error');
-                    } else {
-                      setIsBlocked(false);
+                      addToast('Atenção: Este paciente possui pendências de faltas em alguma especialidade.', 'warning');
                     }
+                    setIsBlocked(false);
                   }}
                   required
                   placeholder="Nome ou CPF"
@@ -525,6 +798,12 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                 value={formData.birthDate}
                 onChange={(date) => setFormData(prev => ({ ...prev, birthDate: date }))}
               />
+              {calculatedAge !== null && !isNaN(calculatedAge) && (
+                <p className="mt-1 text-[10px] text-slate-500 font-bold flex items-center gap-1">
+                  <AlertCircle size={10} className="text-indigo-500" />
+                  Idade: {calculatedAge} anos
+                </p>
+              )}
             </div>
 
             <div className="col-span-12 md:col-span-4 space-y-1">
@@ -623,11 +902,11 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
             </div>
           </div>
 
-          <div className="px-4 pb-4 flex flex-wrap gap-2">
+          <div className="px-4 pb-3 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setFormData(prev => ({ ...prev, is_sus: !prev.is_sus }))}
-              className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all ${formData.is_sus ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm' : 'bg-slate-50 border-slate-100 text-slate-400 opacity-60'}`}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border transition-all ${formData.is_sus ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm' : 'bg-slate-50 border-slate-100 text-slate-400 opacity-60'}`}
             >
               <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center transition-all ${formData.is_sus ? 'border-blue-600 bg-blue-600' : 'border-slate-300'}`}>
                 {formData.is_sus && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
@@ -638,7 +917,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
             <button
               type="button"
               onClick={() => setFormData(prev => ({ ...prev, is_internal_referral: !prev.is_internal_referral }))}
-              className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-all ${formData.is_internal_referral ? 'bg-amber-50 border-amber-200 text-amber-700 shadow-sm' : 'bg-slate-50 border-slate-100 text-slate-400 opacity-60'}`}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border transition-all ${formData.is_internal_referral ? 'bg-amber-50 border-amber-200 text-amber-700 shadow-sm' : 'bg-slate-50 border-slate-100 text-slate-400 opacity-60'}`}
             >
               <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center transition-all ${formData.is_internal_referral ? 'border-amber-600 bg-amber-600' : 'border-slate-300'}`}>
                 {formData.is_internal_referral && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
@@ -646,23 +925,17 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
               <span className="text-[10px] font-black uppercase tracking-widest leading-none">Encaminhamento Interno</span>
             </button>
           </div>
-
-          {isBlocked && (
-            <div className="px-4 pb-4 animate-in fade-in zoom-in duration-300">
-              <div className="bg-rose-50 border border-rose-100 rounded-xl p-3 flex items-center gap-3">
-                <X size={16} className="text-rose-600" />
-                <span className="text-rose-700 text-xs font-bold">Paciente bloqueado por faltas excessivas.</span>
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* Date Selection Section */}
+        {/* Inclusion Date Section — Permite ajustar data de inclusão e posição cronológica na fila */}
         <div className="bg-white rounded-[1rem] shadow-sm border border-slate-200 z-[90] relative overflow-visible">
-          <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+          <div className="px-4 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/50">
             <h3 className="font-bold text-slate-700 text-xs uppercase tracking-wider flex items-center gap-2">
-              <Calendar size={14} className="text-indigo-500" /> Data do Agendamento
+              <Calendar size={14} className="text-indigo-500" /> Data de Inclusão na Fila
             </h3>
+            <span className="text-[10px] font-semibold text-slate-400">
+              Define a ordem cronológica na lista de espera
+            </span>
           </div>
           <div className="p-4">
             <div className="max-w-xs">
@@ -678,7 +951,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
 
         {/* Specialty Selection Section */}
         <div className="bg-white rounded-[1rem] shadow-sm border border-slate-200 relative overflow-visible">
-          <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+          <div className="px-4 py-1.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
             <div className="flex items-center gap-2">
               <h3 className="font-bold text-slate-700 text-xs uppercase tracking-wider flex items-center gap-2">
                 <Tag size={14} className="text-indigo-500" /> Especialidades Desejadas
@@ -695,6 +968,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
             </div>
             <button
               type="button"
+              data-no-enter-submit
               onClick={addRow}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all"
             >
@@ -703,11 +977,18 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
             </button>
           </div>
 
-          <div className="p-4 space-y-3">
+          <div className="p-3 space-y-2">
             {rows.map((row, index) => (
               <div key={row.id} className="relative animate-in fade-in slide-in-from-left-4 duration-300 grid grid-cols-12 gap-3 pb-3 border-b border-slate-100 last:border-0 last:pb-0 items-end">
                 <div className="col-span-12 md:col-span-6 space-y-1">
-                  <label className="text-[10px] font-bold text-slate-400 ml-1 uppercase tracking-widest">Especialidade</label>
+                  <div className="flex items-center justify-between ml-1">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Especialidade</label>
+                    {row.specialtyId && patientAbsences[row.specialtyId] >= 2 && (
+                      <span className="text-[9px] font-black text-rose-600 uppercase tracking-wider animate-pulse flex items-center gap-1">
+                        <AlertCircle size={10} /> BLOQUEADO ({patientAbsences[row.specialtyId]} FALTAS)
+                      </span>
+                    )}
+                  </div>
                   <div className="relative group z-[60]">
                     <div className="relative">
                       <div className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
@@ -753,6 +1034,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                             });
                           } else if (e.key === 'Enter') {
                             e.preventDefault();
+                            e.stopPropagation();
                             const targetIdx = row.activeSpecIdx >= 0 ? row.activeSpecIdx : 0;
                             if (filtered[targetIdx]) {
                               const s = filtered[targetIdx];
@@ -768,6 +1050,8 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                               });
                             }
                           } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
                             updateRow(row.id, { isSpecOpen: false });
                           }
                         }}
@@ -781,12 +1065,13 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
 
                     {/* Dropdown de Especialidades */}
                     {row.isSpecOpen && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl border border-slate-200 shadow-xl z-[60] max-h-40 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+                      <div className="absolute top-full left-0 right-0 mt-1 glass-dropdown rounded-xl z-[60] max-h-40 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
                         {getFilteredSpecialties(row.specialtySearch, row.id).length > 0 ? (
                           getFilteredSpecialties(row.specialtySearch, row.id).map((s, idx) => (
                             <button
                               key={s.id}
                               type="button"
+                              onMouseDown={(e) => e.preventDefault()}
                               className={`w-full text-left px-4 py-2 hover:bg-slate-50 transition-colors flex flex-col gap-0.5 border-b border-slate-50 last:border-0 ${idx === row.activeSpecIdx ? 'bg-indigo-50 border-l-4 border-l-indigo-500 pl-4' : ''}`}
                               onClick={() => {
                                 const filteredDocs = doctors.filter(d => d.specialty_id === s.id);
@@ -865,6 +1150,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                             });
                           } else if (e.key === 'Enter') {
                             e.preventDefault();
+                            e.stopPropagation();
                             const targetIdx = row.activeDocIdx >= 0 ? row.activeDocIdx : 0;
                             if (filtered[targetIdx]) {
                               const d = filtered[targetIdx];
@@ -879,6 +1165,8 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                               updateRow(row.id, { isDocOpen: false });
                             }
                           } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
                             updateRow(row.id, { isDocOpen: false });
                           }
                         }}
@@ -898,12 +1186,13 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
 
                     {/* Dropdown de Médicos */}
                     {row.isDocOpen && row.specialtyId && (
-                      <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-2xl border-2 border-slate-100 shadow-xl z-[60] max-h-48 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+                      <div className="absolute top-full left-0 right-0 mt-2 glass-dropdown rounded-2xl z-[60] max-h-48 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
                         {getFilteredDoctors(row).length > 0 ? (
                           getFilteredDoctors(row).map((d, idx) => (
                             <button
                               key={d.id}
                               type="button"
+                              onMouseDown={(e) => e.preventDefault()}
                               className={`w-full text-left px-5 py-3 hover:bg-slate-50 transition-colors flex flex-col gap-0.5 border-b border-slate-50 last:border-0 ${idx === row.activeDocIdx ? 'bg-indigo-50 border-l-4 border-l-indigo-500 pl-4' : ''}`}
                               onClick={() => {
                                 updateRow(row.id, { doctorId: d.id, doctorSearch: d.name, isDocOpen: false });
@@ -926,6 +1215,7 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
                 {rows.length > 1 && (
                   <button
                     type="button"
+                    data-no-enter-submit
                     onClick={() => removeRow(row.id)}
                     className="absolute -right-2 -top-2 bg-rose-100 text-rose-600 p-2 rounded-full hover:bg-rose-200 transition-colors shadow-sm"
                     title="Remover especialidade"
@@ -938,66 +1228,95 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
           </div>
         </div>
 
-          <div className="px-4 pb-4">
-            <label className="text-[10px] font-bold text-slate-400 ml-1 uppercase tracking-widest mb-2 block">
-                Condição do Paciente
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-                {[
-                    { id: 'none', label: 'Padrão', color: 'slate' },
-                    { id: 'priority', label: 'Prioridade', color: 'amber' },
-                    { id: 'dpoc', label: 'DPOC', color: 'indigo' }
-                ].map((opt) => (
-                    <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setFormData(prev => ({ ...prev, condition: opt.id as any }))}
-                        className={`flex flex-col p-2.5 rounded-xl border transition-all text-left ${formData.condition === opt.id
-                            ? (opt.id === 'priority' ? 'border-amber-500 bg-amber-50 shadow-sm' :
-                                opt.id === 'dpoc' ? 'border-indigo-500 bg-indigo-50 shadow-sm' :
-                                    'border-slate-800 bg-slate-50')
-                            : 'border-slate-100 bg-white hover:border-slate-200'
-                            }`}
-                    >
-                        <span className={`text-[9px] font-black uppercase tracking-wider ${formData.condition === opt.id
-                            ? (opt.id === 'priority' ? 'text-amber-700' :
-                                opt.id === 'dpoc' ? 'text-indigo-700' :
-                                    'text-slate-900')
-                            : 'text-slate-400'
-                            }`}>
-                            {opt.label}
-                        </span>
-                    </button>
-                ))}
-            </div>
-          </div>
-
-        {/* Observation Section */}
-        <div className="bg-white rounded-[1rem] shadow-sm border border-slate-200 overflow-hidden transform transition-all">
-          <div className="px-4 py-2 border-b border-slate-100 bg-slate-50/50">
-            <h3 className="font-bold text-slate-700 text-xs uppercase tracking-wider">Observações</h3>
+        {/* Observation Section — Destaque visual para informações importantes */}
+        <div className={`rounded-[1rem] shadow-sm border overflow-hidden transition-all ${
+          formData.notes.trim()
+            ? 'bg-amber-50/55 border-amber-300 ring-2 ring-amber-200/60'
+            : 'bg-white border-amber-200/80'
+        }`}>
+          <div className={`px-4 py-2 border-b flex items-center justify-between ${
+            formData.notes.trim()
+              ? 'bg-amber-200/80 border-amber-300/90'
+              : 'bg-amber-100/90 border-amber-200/85'
+          }`}>
+            <h3 className="font-bold text-amber-950 text-xs uppercase tracking-wider flex items-center gap-1.5">
+              <AlertCircle size={13} className="text-amber-700" />
+              Observações Importantes
+            </h3>
+            {formData.notes.trim() && (
+              <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-white shadow-2xs">
+                Em destaque
+              </span>
+            )}
           </div>
           <div className="p-3">
             <textarea
-              placeholder="Observações..."
-              className="w-full px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-500 transition-all outline-none font-medium text-slate-700 text-xs min-h-[60px] resize-none"
+              placeholder="Adicione informações importantes sobre o paciente ou atendimento..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-amber-200/90 bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-200/70 transition-all outline-none font-semibold text-slate-800 text-xs min-h-[60px] resize-none placeholder:font-normal placeholder:text-slate-400"
               value={formData.notes}
               onChange={e => setFormData({ ...formData, notes: e.target.value })}
             />
           </div>
         </div>
 
+        {hasBlockedSelection && (
+          <div className="w-full bg-rose-50 border border-rose-200 text-rose-700 px-5 py-3 rounded-xl mb-2 font-bold text-xs shadow-sm flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-300">
+            <AlertCircle size={20} className="shrink-0" />
+            <p>Este paciente está bloqueado para agendamentos em uma ou mais especialidades selecionadas por excesso de faltas.</p>
+          </div>
+        )}
+
+        {duplicateAlerts.length > 0 && (
+          <div className="w-full bg-amber-50/90 border border-amber-300/60 text-amber-800 px-4 py-3 rounded-xl mb-2 text-xs shadow-sm flex items-start gap-3 animate-in fade-in slide-in-from-bottom-2 duration-300">
+            <AlertCircle size={18} className="shrink-0 mt-0.5 text-amber-500" />
+            <div className="flex-1 space-y-1">
+              <p className="font-extrabold uppercase tracking-wider text-[10.5px]">
+                Paciente já se encontra na lista de espera (duplicidade bloqueada)
+              </p>
+              <div className="space-y-1">
+                {duplicateAlerts.map((dup) => (
+                  <div key={dup.appointmentId} className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                    <span className="font-extrabold">{dup.specialtyName}</span>
+                    <span>•</span>
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/50 text-[10px] font-bold">
+                      Posição #{dup.pos} de {dup.total}
+                    </span>
+                    {dup.doctorName && (
+                      <>
+                        <span>•</span>
+                        <span>{dup.doctorName}</span>
+                      </>
+                    )}
+                    {dup.date && (
+                      <>
+                        <span>•</span>
+                        <span>Inclusão: {new Date(dup.date).toLocaleDateString('pt-BR')}</span>
+                      </>
+                    )}
+                    {dup.status === 'urgent' && (
+                      <span className="lumen-urgent-pill px-1.5 py-0.5 rounded bg-rose-500 text-white text-[9px] font-bold uppercase">Urgente</span>
+                    )}
+                    {dup.status === 'waiting_sus' && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[9px] font-bold uppercase">Fila SUS</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Urgency and Submit */}
         <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-0">
           <div
-            className="flex items-center gap-2 bg-slate-50 p-2 pr-3 rounded-xl cursor-pointer hover:bg-slate-100 transition-colors select-none border border-slate-100"
+            className="flex items-center gap-2 bg-slate-50 p-1.5 pr-3 rounded-xl cursor-pointer hover:bg-slate-100 transition-colors select-none border border-slate-100"
             onClick={() => setFormData(prev => ({ ...prev, status: prev.status === 'urgent' ? 'scheduled' : 'urgent' }))}
           >
-            <div className={`w-12 h-12 rounded-full flex items-center justify-center transition-all ${formData.status === 'urgent' ? 'bg-rose-500 text-white shadow-lg shadow-rose-200' : 'bg-slate-300 text-slate-500'}`}>
-              <AlertCircle size={24} />
+            <div className={`w-9 h-9 shrink-0 rounded-full flex items-center justify-center transition-all ${formData.status === 'urgent' ? 'bg-rose-500 text-white shadow-[0_0_16px_rgba(244,63,94,0.45)]' : 'bg-slate-300 text-slate-500'}`}>
+              <AlertCircle size={18} />
             </div>
             <div className="flex flex-col">
-              <span className={`text-sm font-black uppercase tracking-wider ${formData.status === 'urgent' ? 'text-rose-600' : 'text-slate-500'}`}>
+              <span className={`text-xs font-black uppercase tracking-wider ${formData.status === 'urgent' ? 'text-rose-600' : 'text-slate-500'}`}>
                 {formData.status === 'urgent' ? 'Urgência Alta' : 'Sem Urgência'}
               </span>
               <span className="text-[10px] font-bold text-slate-400">Clique para alternar</span>
@@ -1006,14 +1325,15 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
 
           <button
             type="submit"
-            disabled={loading || isBlocked}
-            className="w-full md:w-auto bg-slate-900 text-white px-8 py-3 rounded-xl font-bold text-xs uppercase tracking-widest shadow-lg hover:bg-slate-800 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
+            disabled={loading || isBlocked || hasBlockedSelection || duplicateAlerts.length > 0}
+            className="w-full md:w-auto bg-gradient-to-r from-blue-800 to-indigo-700 hover:from-blue-700 hover:to-indigo-600 text-white px-6 py-2.5 rounded-xl font-bold text-xs uppercase tracking-widest border border-blue-400/25 shadow-[0_0_16px_rgba(37,99,235,0.28)] active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Save size={16} />
-            {loading ? 'Salvando...' : 'Confirmar Agendamento'}
+            <Save size={15} />
+            {loading ? 'Salvando...' : duplicateAlerts.length > 0 ? 'Já na Lista de Espera' : 'Confirmar Agendamento'}
           </button>
         </div>
       </fieldset >
+    </form >
       <PatientModal
         isOpen={isPatientModalOpen}
         onClose={(updatedPatient) => {
@@ -1035,8 +1355,8 @@ const FormPrimeiraConsulta: React.FC<FormPrimeiraConsultaProps> = ({ initialData
         }}
         patientId={formData.patientId}
       />
-    </form >
+    </>
   );
-};
+});
 
 export default FormPrimeiraConsulta;

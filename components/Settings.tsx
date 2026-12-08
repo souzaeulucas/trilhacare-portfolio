@@ -224,7 +224,7 @@ const Settings: React.FC = () => {
   const fetchData = async () => {
     try {
       const [specsRes, docsRes] = await Promise.all([
-        supabase.from('specialties').select('*').is('deleted_at', null).order('name'),
+        supabase.from('specialties').select('*').order('name'),
         supabase.from('doctors').select('*').order('name')
       ]);
 
@@ -300,29 +300,60 @@ const Settings: React.FC = () => {
   };
 
   const handleDeleteSpec = async (id: string) => {
-    const hasMedicos = medicos.some(m => m.especialidade_id === id);
+    try {
+      const [aptRes, docRes, planRes] = await Promise.all([
+        supabase.from('appointments').select('*', { count: 'exact', head: true }).eq('specialty_id', id),
+        supabase.from('doctors').select('*', { count: 'exact', head: true }).eq('specialty_id', id),
+        supabase.from('treatment_plans').select('*', { count: 'exact', head: true }).eq('specialty_id', id)
+      ]);
 
-    const executeDelete = async () => {
-      try {
-        const { error } = await supabase.from('specialties').delete().eq('id', id);
-        if (error) throw error;
-        setEspecialidades(prev => prev.filter(e => e.id !== id));
-        addToast('Especialidade removida.', 'success');
-      } catch (error) {
-        console.error('Erro ao remover especialidade:', error);
-        addToast('Erro ao remover especialidade.', 'error');
+      const aptCount = aptRes.count || 0;
+      const docCount = docRes.count || 0;
+      const planCount = planRes.count || 0;
+      const total = aptCount + docCount + planCount;
+
+      const otherSpecs = especialidades.filter(e => e.id !== id);
+
+      const executeDeleteWithTarget = async (targetId?: string) => {
+        try {
+          if (targetId) {
+            await supabase.from('appointments').update({ specialty_id: targetId }).eq('specialty_id', id);
+            await supabase.from('doctors').update({ specialty_id: targetId }).eq('specialty_id', id);
+            await supabase.from('treatment_plans').update({ specialty_id: targetId }).eq('specialty_id', id);
+          }
+
+          const { error } = await supabase.from('specialties').delete().eq('id', id);
+          if (error) throw error;
+
+          setEspecialidades(prev => prev.filter(e => e.id !== id));
+          addToast('Especialidade excluída com sucesso!', 'success');
+        } catch (error: any) {
+          console.error('Erro ao remover especialidade:', error);
+          addToast('Erro ao remover especialidade. Verifique registros vinculados.', 'error');
+        }
+      };
+
+      if (total > 0 && otherSpecs.length > 0) {
+        // Auto-transfer to first available alternative specialty if user confirms
+        const targetSpec = otherSpecs[0];
+        setConfirmModal({
+          isOpen: true,
+          title: 'Excluir e Transferir Registros',
+          message: `Existem ${docCount} médico(s), ${aptCount} agendamento(s) e ${planCount} plano(s) vinculados a esta especialidade. Eles serão automaticamente transferidos para "${targetSpec.name}" antes da exclusão. Confirmar?`,
+          onConfirm: () => executeDeleteWithTarget(targetSpec.id)
+        });
+      } else if (total > 0) {
+        setConfirmModal({
+          isOpen: true,
+          title: 'Excluir Especialidade',
+          message: `Existem registros vinculados a esta especialidade. Deseja tentar remover assim mesmo?`,
+          onConfirm: () => executeDeleteWithTarget()
+        });
+      } else {
+        executeDeleteWithTarget();
       }
-    };
-
-    if (hasMedicos) {
-      setConfirmModal({
-        isOpen: true,
-        title: 'Excluir Especialidade',
-        message: 'Existem médicos vinculados a esta especialidade. Deseja remover assim mesmo?',
-        onConfirm: executeDelete
-      });
-    } else {
-      executeDelete();
+    } catch (err) {
+      console.error('Erro na verificação de exclusão:', err);
     }
   };
 
@@ -476,6 +507,8 @@ const Settings: React.FC = () => {
     if (!tempDocName.trim() || !editingDocId || !tempDocSpecId) return;
 
     const formattedName = tempDocPrefix ? `${tempDocPrefix} ${tempDocName.trim()}`.trim() : tempDocName.trim();
+    const docToEdit = medicos.find(m => m.id === editingDocId);
+    const oldSpecId = docToEdit?.especialidade_id;
 
     try {
       const { error } = await supabase
@@ -492,6 +525,21 @@ const Settings: React.FC = () => {
 
       if (error) throw error;
 
+      // If doctor's specialty changed, update existing appointments and treatment plans for this doctor to the new specialty
+      if (oldSpecId && oldSpecId !== tempDocSpecId) {
+        await supabase
+          .from('appointments')
+          .update({ specialty_id: tempDocSpecId })
+          .eq('doctor_id', editingDocId)
+          .eq('specialty_id', oldSpecId);
+
+        await supabase
+          .from('treatment_plans')
+          .update({ specialty_id: tempDocSpecId })
+          .eq('doctor_id', editingDocId)
+          .eq('specialty_id', oldSpecId);
+      }
+
       setMedicos(prev => prev.map(m => m.id === editingDocId ? {
         ...m,
         name: formattedName,
@@ -502,7 +550,7 @@ const Settings: React.FC = () => {
         accepts_sus: tempDocAcceptsSus
       } : m));
       setEditingDocId(null);
-      addToast('Dados do médico atualizados.', 'success');
+      addToast('Dados do médico e agendamentos atualizados com sucesso.', 'success');
     } catch (error) {
       console.error('Erro ao atualizar médico:', error);
       addToast('Erro ao atualizar médico.', 'error');
@@ -520,32 +568,15 @@ const Settings: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto pb-20">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Configurações</h1>
-        <p className="text-slate-500 text-sm">Gerencie o sistema e os acessos administrativos</p>
-      </div>
-
-      {!isAdmin && (
-        <div className="bg-rose-50 border-l-4 border-rose-500 p-4 rounded-r-xl shadow-sm mb-8 animate-in slide-in-from-top-4 duration-500">
-          <div className="flex">
-            <div className="flex-shrink-0">
-              <svg className="h-5 w-5 text-rose-500" viewBox="0 0 20 20" fill="currentColor">
-                <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-              </svg>
-            </div>
-            <div className="ml-3">
-              <p className="text-sm text-rose-700">
-                <span className="font-bold">Acesso Restrito:</span> Você está logado como <span className="uppercase font-bold">{profile?.role}</span>.
-                Para gerenciar o sistema, seu nível de acesso deve ser <strong>ADMIN</strong>.
-              </p>
-            </div>
-          </div>
+      <div className="glass-panel p-5 rounded-3xl mb-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl md:text-2xl font-extrabold text-slate-900 tracking-tight">Configurações</h1>
+          <p className="text-slate-500 text-xs md:text-sm font-medium">Gerencie o sistema e os acessos administrativos</p>
         </div>
-      )}
 
-      {/* Tabs Navigation - Grid on Mobile, Flex on Desktop */}
-      <div className="mb-8 p-1.5 bg-slate-900/5 rounded-2xl border border-slate-200/50 shadow-inner">
-        <div className="grid grid-cols-2 md:flex md:items-center gap-1.5">
+        {/* Tabs Navigation em Liquid Glass */}
+        <div className="p-1 glass-pill rounded-2xl">
+          <div className="grid grid-cols-2 md:flex md:items-center gap-1">
           <button
             onClick={() => setActiveTab('profile')}
             className={`flex items-center justify-center gap-2 px-3 py-3 md:px-5 md:py-2.5 rounded-xl text-[10px] md:text-xs font-black uppercase tracking-widest transition-all ${activeTab === 'profile'
@@ -610,8 +641,27 @@ const Settings: React.FC = () => {
               </button>
             </>
           )}
+          </div>
         </div>
       </div>
+
+      {!isAdmin && (
+        <div className="bg-rose-50 border-l-4 border-rose-500 p-4 rounded-r-xl shadow-sm mb-6 animate-in slide-in-from-top-4 duration-500">
+          <div className="flex">
+            <div className="flex-shrink-0">
+              <svg className="h-5 w-5 text-rose-500" viewBox="0 0 20 20" fill="currentColor">
+                <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
+              </svg>
+            </div>
+            <div className="ml-3">
+              <p className="text-sm text-rose-700">
+                <span className="font-bold">Acesso Restrito:</span> Você está logado como <span className="uppercase font-bold">{profile?.role}</span>.
+                Para gerenciar o sistema, seu nível de acesso deve ser <strong>ADMIN</strong>.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'clinical' ? (
         <div key="clinical-tab" className="grid grid-cols-1 lg:grid-cols-2 gap-8 custom-fade-in">
@@ -636,23 +686,29 @@ const Settings: React.FC = () => {
                     placeholder="Ex: Neurologia"
                     value={newSpec}
                     onChange={(e) => setNewSpec(e.target.value)}
-                    className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none text-sm text-slate-700 font-medium placeholder:text-slate-400"
+                    className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none text-sm text-slate-700 font-medium placeholder:text-slate-400 bg-white"
                   />
                   <div className="flex items-center gap-3 bg-blue-50 p-3 rounded-lg border border-blue-100">
-                    <div className="relative inline-block w-10 h-5 transition duration-200 ease-in-out">
-                      <input
-                        type="checkbox"
-                        id="sus-toggle-settings"
-                        className="peer absolute opacity-0 w-0 h-0"
-                        checked={newSpecSusExclusive}
-                        onChange={e => setNewSpecSusExclusive(e.target.checked)}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={newSpecSusExclusive}
+                      id="sus-toggle-settings"
+                      onClick={() => setNewSpecSusExclusive(!newSpecSusExclusive)}
+                      className={`w-10 h-5 rounded-full transition-all duration-200 flex items-center px-0.5 shrink-0 cursor-pointer ${
+                        newSpecSusExclusive ? 'bg-blue-600 border border-blue-500' : 'lumen-switch-track'
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                          newSpecSusExclusive ? 'translate-x-5' : 'translate-x-0'
+                        }`}
                       />
-                      <label
-                        htmlFor="sus-toggle-settings"
-                        className={`block overflow-hidden h-5 rounded-full bg-gray-300 cursor-pointer transition-colors duration-200 peer-checked:bg-blue-600 relative before:content-[''] before:absolute before:top-0.5 before:left-0.5 before:bg-white before:w-4 before:h-4 before:rounded-full before:transition-all before:duration-200 peer-checked:before:translate-x-5`}
-                      />
-                    </div>
-                    <label htmlFor="sus-toggle-settings" className="cursor-pointer flex-1">
+                    </button>
+                    <label
+                      onClick={() => setNewSpecSusExclusive(!newSpecSusExclusive)}
+                      className="cursor-pointer flex-1 select-none"
+                    >
                       <span className="block font-bold text-blue-900 text-xs uppercase tracking-wide">Exclusivo via SUS</span>
                       <span className="block text-[10px] text-blue-700">Ocultar de "Primeira Consulta"</span>
                     </label>
@@ -799,7 +855,7 @@ const Settings: React.FC = () => {
                       <input
                         type="text"
                         placeholder="Nome Completo do Profissional..."
-                        className="w-full h-full px-5 py-3 border border-slate-200 rounded-r-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-sm text-slate-700 font-bold placeholder:text-slate-400 transition-all"
+                        className="w-full h-full px-5 py-3 border border-slate-200 rounded-r-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-sm text-slate-700 font-bold placeholder:text-slate-400 transition-all bg-white"
                         value={newDocName}
                         onChange={(e) => setNewDocName(e.target.value)}
                       />
@@ -814,7 +870,7 @@ const Settings: React.FC = () => {
                         placeholder="CRM"
                         value={newDocCrm}
                         onChange={(e) => setNewDocCrm(e.target.value)}
-                        className="w-full h-full px-5 py-3 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-sm text-slate-700 font-bold placeholder:text-slate-400 transition-all font-sans"
+                        className="w-full h-full px-5 py-3 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-sm text-slate-700 font-bold placeholder:text-slate-400 transition-all font-sans bg-white"
                       />
                     </div>
                     <div className="relative flex-[1.5]">
@@ -831,6 +887,7 @@ const Settings: React.FC = () => {
                             setShowSpecialtyDropdown(true);
                             setActiveSpecIndex(0);
                           }}
+                          className="w-full h-full px-5 py-3 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-sm text-slate-700 font-bold placeholder:text-slate-400 transition-all bg-white uppercase tracking-tight"
                           onKeyDown={(e) => {
                             if (!showSpecialtyDropdown) return;
                             if (e.key === 'ArrowDown') {
@@ -851,7 +908,6 @@ const Settings: React.FC = () => {
                               setShowSpecialtyDropdown(false);
                             }
                           }}
-                          className="w-full h-full px-5 py-3 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none text-sm text-slate-700 font-bold placeholder:text-slate-400 transition-all uppercase tracking-tight"
                         />
                         {showSpecialtyDropdown && specialtySearch.trim() && (
                           <div className="absolute z-50 w-full mt-2 bg-white border border-slate-100 rounded-2xl shadow-2xl shadow-slate-200/50 max-h-60 overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
@@ -912,7 +968,7 @@ const Settings: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setNewDocAcceptsSus(!newDocAcceptsSus)}
-                        className={`w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border transition-all ${newDocAcceptsSus ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-200' : 'bg-white border-slate-200 text-slate-400 hover:border-blue-400 hover:text-blue-600'}`}
+                        className={`w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border transition-all cursor-pointer ${newDocAcceptsSus ? 'bg-blue-600 border-blue-500 text-white shadow-[0_0_14px_rgba(37,99,235,0.28)]' : 'bg-white border-slate-200 text-slate-400 hover:border-blue-400 hover:text-blue-600'}`}
                       >
                         <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center transition-all ${newDocAcceptsSus ? 'border-white bg-white' : 'border-slate-300'}`}>
                           {newDocAcceptsSus && <div className="w-1.5 h-1.5 rounded-full bg-blue-600" />}
@@ -1100,7 +1156,7 @@ const Settings: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setTempDocAcceptsSus(!tempDocAcceptsSus)}
-                                className={`w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border transition-all ${tempDocAcceptsSus ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-200' : 'bg-white border-slate-200 text-slate-400 hover:border-blue-400 hover:text-blue-600'}`}
+                                className={`w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-xl border transition-all cursor-pointer ${tempDocAcceptsSus ? 'bg-blue-600 border-blue-500 text-white shadow-[0_0_14px_rgba(37,99,235,0.28)]' : 'bg-white border-slate-200 text-slate-400 hover:border-blue-400 hover:text-blue-600'}`}
                               >
                                 <div className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center transition-all ${tempDocAcceptsSus ? 'border-white bg-white' : 'border-slate-300'}`}>
                                   {tempDocAcceptsSus && <div className="w-1.5 h-1.5 rounded-full bg-blue-600" />}
@@ -1216,7 +1272,7 @@ const Settings: React.FC = () => {
                   value={clinicName}
                   onChange={(e) => setClinicName(e.target.value)}
                   placeholder="Ex: CIS - Centro Integrado de Saúde"
-                  className="w-full px-5 py-4 border-2 border-slate-100 rounded-2xl focus:border-emerald-500/50 focus:ring-4 focus:ring-emerald-500/10 outline-none transition-all font-bold text-slate-800 shadow-inner"
+                  className="w-full px-5 py-4 border-2 border-slate-100 rounded-2xl focus:border-emerald-500/50 focus:ring-4 focus:ring-emerald-500/10 outline-none transition-all font-bold text-slate-800 bg-white"
                 />
               </div>
 
@@ -1251,7 +1307,7 @@ const Settings: React.FC = () => {
                     onChange={(e) => setWaitlistTemplate(e.target.value)}
                     rows={6}
                     placeholder="Escreva sua mensagem aqui..."
-                    className="w-full px-5 py-5 border-2 border-slate-100 rounded-3xl focus:border-emerald-500/50 focus:ring-8 focus:ring-emerald-500/5 outline-none transition-all font-medium text-slate-700 leading-relaxed shadow-inner resize-none"
+                    className="w-full px-5 py-5 border-2 border-slate-100 rounded-3xl focus:border-emerald-500/50 focus:ring-8 focus:ring-emerald-500/5 outline-none transition-all font-medium text-slate-700 leading-relaxed bg-white resize-none"
                   />
                   
                   {/* Legend/Placeholders */}
@@ -1293,45 +1349,8 @@ const Settings: React.FC = () => {
         </div>
       ) : activeTab === 'system' ? (
         <div key="system-tab" className="max-w-2xl mx-auto custom-fade-in space-y-8">
-          <section className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden animate-in slide-in-from-bottom-4 duration-500">
-            <div className="p-8 border-b border-slate-100 flex items-center gap-4 bg-slate-50/50">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-100 flex items-center justify-center text-indigo-600 shadow-inner">
-                <RefreshCw size={24} />
-              </div>
-              <div>
-                <h2 className="text-xl font-black text-slate-900 tracking-tight">Manutenção da Agenda</h2>
-                <p className="text-sm text-slate-500 font-medium">Sincronização e Reparo de Dados</p>
-              </div>
-            </div>
-
-            <div className="p-8 space-y-6">
-              <div className="bg-indigo-50 rounded-2xl p-6 border border-indigo-100">
-                <h3 className="text-sm font-black text-indigo-900 uppercase tracking-widest mb-2">Reparar Agendamentos</h3>
-                <p className="text-xs text-indigo-700 font-medium mb-6 leading-relaxed">
-                  Esta ferramenta cria registros físicos de agendamentos para datas projetadas (baseadas no plano de tratamento) que ainda não existem no banco de dados. Útil para sincronizar a agenda após alterações massivas.
-                </p>
-                <div className="flex gap-3">
-                  <button
-                    onClick={handleRepairAgendamentos}
-                    disabled={repairing}
-                    className="bg-indigo-600 text-white px-8 py-3 rounded-xl font-black text-xs uppercase tracking-[0.2em] hover:bg-indigo-700 transition-all shadow-xl shadow-indigo-900/20 flex items-center gap-3 disabled:opacity-50"
-                  >
-                    {repairing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-                    {repairing ? 'Sincronizando...' : 'Sincronizar Pacientes'}
-                  </button>
-                  <button
-                    onClick={handleFixIndices}
-                    className="bg-white border border-indigo-200 text-indigo-600 px-8 py-3 rounded-xl font-black text-xs uppercase tracking-[0.2em] hover:bg-indigo-50 transition-all shadow-sm"
-                  >
-                    Corrigir Índices
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden animate-in slide-in-from-bottom-4 duration-500">
-            <div className="p-8 border-b border-slate-100 flex items-center gap-4 bg-slate-50/50">
+          <section className="glass-panel rounded-3xl overflow-hidden animate-in slide-in-from-bottom-4 duration-500">
+            <div className="p-6 md:p-8 border-b border-white/60 flex items-center gap-4 bg-white/40">
               <div className="w-12 h-12 rounded-2xl bg-teal-100 flex items-center justify-center text-teal-600 shadow-inner">
                 <LayoutGrid size={24} />
               </div>
@@ -1353,7 +1372,7 @@ const Settings: React.FC = () => {
                       disabled={!isAdmin}
                       value={retentionDays}
                       onChange={(e) => setRetentionDays(parseInt(e.target.value))}
-                      className="w-32 px-4 py-3 border-2 border-slate-100 rounded-xl focus:border-teal-500/50 focus:ring-4 focus:ring-teal-500/10 outline-none transition-all font-black text-slate-800 text-lg shadow-inner"
+                      className="w-32 px-4 py-3 border-2 border-slate-100 rounded-xl focus:border-teal-500/50 focus:ring-4 focus:ring-teal-500/10 outline-none transition-all font-black text-slate-800 text-lg bg-white"
                     />
                     <div className="flex-1 text-sm text-slate-500 font-medium leading-relaxed">
                       Agendamentos marcados como <span className="text-teal-600 font-bold">Oficiais</span> serão mantidos por este período antes da exclusão.

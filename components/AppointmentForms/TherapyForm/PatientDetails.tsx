@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, CircleAlert, Pencil, Copy, MessageCircle } from 'lucide-react';
+import { Plus, CircleAlert, Pencil, Copy, MessageCircle, X } from 'lucide-react';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { openWhatsApp } from '../../../utils/whatsapp';
 import PatientSearchSelect from '../../ui/PatientSearchSelect';
@@ -35,6 +35,10 @@ interface PatientDetailsProps {
     setNewPatientCPF: (val: string) => void;
     newPatientPhone: string;
     setNewPatientPhone: (val: string) => void;
+    newPatientPhone2: string;
+    setNewPatientPhone2: (val: string) => void;
+    showPhone2: boolean;
+    setShowPhone2: (val: boolean) => void;
     formatPatientName: (name: string) => string;
     formatCPF: (v: string) => string;
     formatPhone: (v: string) => string;
@@ -45,6 +49,7 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
     patientSearch, setPatientSearch, setSelectedPatient, selectedPatient,
     birthDate, setBirthDate, age, patients, setPatients,
     newPatientCPF, setNewPatientCPF, newPatientPhone, setNewPatientPhone,
+    newPatientPhone2, setNewPatientPhone2, showPhone2, setShowPhone2,
     formatPatientName, formatCPF, formatPhone, addToast
 }) => {
     const [isPatientModalOpen, setIsPatientModalOpen] = useState(false);
@@ -80,6 +85,8 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                             }}
                             onSelect={(patient) => {
                                 const formattedName = formatPatientName(patient.name);
+                                const [p1, p2] = (patient.phone || '').split(' / ');
+
                                 setPatientSearch(formattedName);
                                 setSelectedPatient({
                                     id: patient.id,
@@ -92,7 +99,11 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                                 });
                                 // Auto-fill fields
                                 setNewPatientCPF(patient.cpf || '');
-                                setNewPatientPhone(patient.phone || '');
+                                setNewPatientPhone(p1 || '');
+                                setNewPatientPhone2(p2 || '');
+                                if (p2) setShowPhone2(true);
+                                else setShowPhone2(false);
+
                                 if (patient.birth_date) {
                                     setBirthDate(patient.birth_date);
                                 } else {
@@ -100,7 +111,7 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                                 }
 
                                 if (patient.is_blocked) {
-                                    addToast('Este paciente possui pendências de faltas.', 'error');
+                                    addToast('Atenção: Este paciente possui pendências de faltas em alguma especialidade.', 'warning');
                                 } else {
                                     addToast('Paciente selecionado com sucesso!', 'success');
                                 }
@@ -119,9 +130,9 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                         allowManualInput
                     />
                     {age !== '' && (
-                        <p className="mt-2 text-[10px] text-amber-600 font-bold flex items-center gap-1">
-                            <CircleAlert size={10} />
-                            Sugestão automática: {age} anos
+                        <p className="mt-2 text-[10px] text-slate-500 font-bold flex items-center gap-1">
+                            <CircleAlert size={10} className="text-indigo-500" />
+                            Idade: {age} anos
                         </p>
                     )}
                 </div>
@@ -141,8 +152,8 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                                 <span className="text-[9px] font-bold text-amber-500 italic">Preencha para cadastrar</span>
                             )}
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
+                        <div className="grid grid-cols-12 gap-4">
+                            <div className="col-span-12 md:col-span-4">
                                 <div className="flex items-center justify-between mb-2">
                                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1">CPF</label>
                                     <button
@@ -163,36 +174,98 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                                     onChange={(e) => setNewPatientCPF(formatCPF(e.target.value))}
                                 />
                             </div>
-                            <div>
-                                <div className="flex items-center justify-between mb-2">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1">Telefone</label>
-                                    <div className="flex items-center gap-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => copyToClipboard(newPatientPhone, 'Telefone', addToast)}
-                                            className="p-1 hover:bg-slate-100 rounded-md text-slate-400 hover:text-indigo-600 transition-colors"
-                                            title="Copiar Telefone"
-                                        >
-                                            <Copy size={12} />
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => openWhatsApp(newPatientPhone)}
-                                            className="p-1 hover:bg-emerald-50 rounded-md text-emerald-500 hover:text-emerald-600 transition-colors"
-                                            title="Abrir WhatsApp"
-                                        >
-                                            <MessageCircle size={14} />
-                                        </button>
+                            <div className="col-span-12 md:col-span-8">
+                                <div className="flex flex-col md:flex-row gap-4">
+                                    <div className="flex-1 min-w-0">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1 flex items-center gap-2">
+                                                Telefone
+                                                {!showPhone2 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowPhone2(true)}
+                                                        className="text-indigo-600 hover:text-indigo-700 p-1 hover:bg-indigo-50 rounded-lg transition-colors flex items-center gap-1 text-[10px]"
+                                                        title="Adicionar segundo telefone"
+                                                    >
+                                                        <Plus size={12} /> <span className="font-bold">ADD EXTRA</span>
+                                                    </button>
+                                                )}
+                                            </label>
+                                            <div className="flex items-center gap-1">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => copyToClipboard(newPatientPhone, 'Telefone', addToast)}
+                                                    className="p-1 hover:bg-slate-100 rounded-md text-slate-400 hover:text-indigo-600 transition-colors"
+                                                    title="Copiar Telefone"
+                                                >
+                                                    <Copy size={12} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openWhatsApp(newPatientPhone)}
+                                                    className="p-1 hover:bg-emerald-50 rounded-md text-emerald-500 hover:text-emerald-600 transition-colors"
+                                                    title="Abrir WhatsApp"
+                                                >
+                                                    <MessageCircle size={14} />
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <input
+                                            type="text"
+                                            placeholder="(00) 00000-0000"
+                                            maxLength={15}
+                                            className="w-full px-4 py-2.5 bg-white border-2 border-slate-100 rounded-xl focus:border-indigo-500 outline-none font-bold text-slate-700 text-sm shadow-inner"
+                                            value={newPatientPhone}
+                                            onChange={(e) => setNewPatientPhone(formatPhone(e.target.value))}
+                                        />
                                     </div>
+
+                                    {showPhone2 && (
+                                        <div className="flex-1 min-w-0 animate-in slide-in-from-left-2 duration-300">
+                                            <div className="flex items-center justify-between mb-2">
+                                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block ml-1 flex items-center gap-2">
+                                                    Telefone 2
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setShowPhone2(false);
+                                                            setNewPatientPhone2('');
+                                                        }}
+                                                        className="text-rose-500 hover:text-rose-600 p-1 hover:bg-rose-50 rounded-lg transition-colors"
+                                                    >
+                                                        <X size={14} />
+                                                    </button>
+                                                </label>
+                                                <div className="flex items-center gap-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => copyToClipboard(newPatientPhone2, 'Telefone 2', addToast)}
+                                                        className="p-1 hover:bg-slate-100 rounded-md text-slate-400 hover:text-indigo-600 transition-colors"
+                                                        title="Copiar Telefone 2"
+                                                    >
+                                                        <Copy size={12} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openWhatsApp(newPatientPhone2)}
+                                                        className="p-1 hover:bg-emerald-50 rounded-md text-emerald-500 hover:text-emerald-600 transition-colors"
+                                                        title="Abrir WhatsApp 2"
+                                                    >
+                                                        <MessageCircle size={14} />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <input
+                                                type="text"
+                                                placeholder="(00) 00000-0000"
+                                                maxLength={15}
+                                                className="w-full px-4 py-2.5 bg-white border-2 border-slate-100 rounded-xl focus:border-indigo-500 outline-none font-bold text-slate-700 text-sm shadow-inner"
+                                                value={newPatientPhone2}
+                                                onChange={(e) => setNewPatientPhone2(formatPhone(e.target.value))}
+                                            />
+                                        </div>
+                                    )}
                                 </div>
-                                <input
-                                    type="text"
-                                    placeholder="(00) 00000-0000"
-                                    maxLength={15}
-                                    className="w-full px-4 py-2.5 bg-white border-2 border-slate-100 rounded-xl focus:border-indigo-500 outline-none font-bold text-slate-700 text-sm shadow-inner"
-                                    value={newPatientPhone}
-                                    onChange={(e) => setNewPatientPhone(formatPhone(e.target.value))}
-                                />
                             </div>
                         </div>
                     </div>
@@ -225,13 +298,17 @@ const PatientDetails: React.FC<PatientDetailsProps> = ({
                             id: updatedPatient.id,
                             name: formattedName,
                             cpf: updatedPatient.cpf || '',
-                            phone: p1 || '',
+                            phone: updatedPatient.phone || '',
                             is_blocked: updatedPatient.is_blocked,
                             birth_date: updatedPatient.birth_date,
                             is_sus: updatedPatient.is_sus
                         });
                         setNewPatientCPF(updatedPatient.cpf || '');
-                        setNewPatientPhone(p1 || ''); // Use first phone for the main phone field
+                        setNewPatientPhone(p1 || '');
+                        setNewPatientPhone2(p2 || '');
+                        if (p2) setShowPhone2(true);
+                        else setShowPhone2(false);
+                        
                         if (updatedPatient.birth_date) {
                             setBirthDate(updatedPatient.birth_date);
                         }

@@ -97,7 +97,11 @@ const ModernDoctorSelect: React.FC<ModernDoctorSelectProps> = ({
                 handleSelect(filteredOptions[activeIndex]);
             }
         } else if (e.key === 'Escape') {
-            setIsOpen(false);
+            if (isOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsOpen(false);
+            }
         }
     };
 
@@ -117,11 +121,11 @@ const ModernDoctorSelect: React.FC<ModernDoctorSelectProps> = ({
                     required={required}
                     placeholder={placeholder}
                     className={`
-                        w-full pl-10 pr-10 py-2.5 rounded-xl border-2 bg-slate-50 
-                        focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 
-                        transition-all outline-none font-bold text-slate-700 text-sm placeholder:text-slate-300
-                        ${disabled ? 'opacity-50 cursor-not-allowed' : 'border-transparent hover:border-slate-200'}
-                        ${isOpen ? 'border-indigo-500 bg-white shadow-lg shadow-indigo-50' : ''}
+                        w-full pl-10 pr-10 py-2.5 rounded-xl border bg-slate-50/80
+                        focus:bg-white focus:border-indigo-500/80
+                        transition-all outline-none font-bold text-slate-700 text-xs sm:text-sm placeholder:text-slate-400
+                        ${disabled ? 'opacity-50 cursor-not-allowed' : 'border-slate-200/80 hover:border-slate-300'}
+                        ${isOpen ? 'border-indigo-500/80 bg-white' : ''}
                     `}
                     value={searchTerm}
                     onChange={handleInputChange}
@@ -154,31 +158,28 @@ const ModernDoctorSelect: React.FC<ModernDoctorSelectProps> = ({
             </div>
 
             {isOpen && (
-                <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-[1.5rem] border-2 border-slate-100 shadow-2xl z-[60] overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
-                    <div className="max-h-60 overflow-y-auto py-2 px-2 custom-scrollbar">
+                <div className="absolute top-full left-0 right-0 mt-1.5 glass-dropdown lumen-modal-enter rounded-xl z-[120] overflow-hidden">
+                    <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5 custom-scrollbar">
                         {filteredOptions.length > 0 ? (
                             filteredOptions.map((option, index) => (
                                 <button
                                     key={option.value}
                                     type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
                                     onClick={() => handleSelect(option)}
                                     onMouseEnter={() => setActiveIndex(index)}
-                                    className={`
-                                        w-full px-4 py-3 rounded-xl text-left text-sm font-bold transition-all flex items-center justify-between mb-1 last:mb-0
-                                        ${value === option.value
-                                            ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100'
-                                            : index === activeIndex
-                                                ? 'bg-indigo-50 text-indigo-600'
-                                                : 'text-slate-600 hover:bg-slate-50 hover:text-indigo-600'
-                                        }
-                                    `}
+                                    className={`lumen-dropdown-item w-full text-left px-3.5 py-2.5 text-xs sm:text-sm rounded-lg flex items-center justify-between cursor-pointer ${
+                                        value === option.value || index === activeIndex
+                                            ? 'lumen-dropdown-item-active'
+                                            : 'text-slate-800'
+                                    }`}
                                 >
-                                    {option.label}
-                                    {value === option.value && <Check size={14} className="text-white" />}
+                                    <span>{option.label}</span>
+                                    {value === option.value && <Check size={14} className="text-teal-500 shrink-0" />}
                                 </button>
                             ))
                         ) : (
-                            <div className="px-4 py-8 text-center text-slate-400 text-xs font-bold uppercase tracking-widest">
+                            <div className="px-4 py-4 text-center text-slate-400 text-xs italic">
                                 Nenhum médico encontrado
                             </div>
                         )}

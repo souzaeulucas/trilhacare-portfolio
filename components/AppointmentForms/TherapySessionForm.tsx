@@ -42,9 +42,21 @@ interface TherapySessionFormProps {
     isModal?: boolean;
     onSuccess?: (highlightId?: string, highlightDate?: string) => void;
     initialData?: any; // Added for editing
+    syncedDraft?: {
+        nonce: number;
+        patientId: string;
+        patientName: string;
+        cpf: string;
+        phone: string;
+        phone2: string;
+        birthDate: string;
+        is_sus: boolean;
+        condition?: string;
+        notes: string;
+    } | null;
 }
 
-const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false, onSuccess, initialData }) => {
+const TherapySessionForm = React.forwardRef<any, TherapySessionFormProps>(({ isModal = false, onSuccess, initialData, syncedDraft }, ref) => {
     const { addToast } = useToast();
     const { profile } = useAuth();
     const navigate = useNavigate();
@@ -79,10 +91,52 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
     const [notes, setNotes] = useState('');
     const [newPatientCPF, setNewPatientCPF] = useState('');
     const [newPatientPhone, setNewPatientPhone] = useState('');
+    const [newPatientPhone2, setNewPatientPhone2] = useState('');
+    const [showPhone2, setShowPhone2] = useState(false);
+    const [patientAbsences, setPatientAbsences] = useState<{ [key: string]: number }>({});
     const [isFirstSessionEvaluation, setIsFirstSessionEvaluation] = useState(false);
     const [hasConflict, setHasConflict] = useState(false);
 
     const patientSearchRef = useRef<HTMLDivElement>(null);
+
+    React.useImperativeHandle(ref, () => ({
+        getFormData: () => ({
+            patientId: selectedPatient?.id || '',
+            patientName: patientSearch || selectedPatient?.name || '',
+            cpf: newPatientCPF || selectedPatient?.cpf || '',
+            phone: newPatientPhone || '',
+            phone2: newPatientPhone2 || '',
+            birthDate: birthDate || selectedPatient?.birth_date || '',
+            is_sus: isSus,
+            notes
+        })
+    }));
+
+    // Sincroniza dados do paciente/observações quando usuário troca de aba no modal
+    useEffect(() => {
+        if (!syncedDraft) return;
+        if (syncedDraft.patientName) setPatientSearch(syncedDraft.patientName);
+        if (syncedDraft.cpf) setNewPatientCPF(syncedDraft.cpf);
+        if (syncedDraft.phone) setNewPatientPhone(syncedDraft.phone);
+        if (syncedDraft.phone2) {
+            setNewPatientPhone2(syncedDraft.phone2);
+            setShowPhone2(true);
+        }
+        if (syncedDraft.birthDate) setBirthDate(syncedDraft.birthDate);
+        if (syncedDraft.notes) setNotes(syncedDraft.notes);
+        setIsSus(!!syncedDraft.is_sus);
+
+        if (syncedDraft.patientId && syncedDraft.patientName) {
+            setSelectedPatient({
+                id: syncedDraft.patientId,
+                name: syncedDraft.patientName,
+                cpf: syncedDraft.cpf || '',
+                phone: syncedDraft.phone + (syncedDraft.phone2 ? ' / ' + syncedDraft.phone2 : ''),
+                birth_date: syncedDraft.birthDate || undefined,
+                is_sus: !!syncedDraft.is_sus
+            });
+        }
+    }, [syncedDraft?.nonce]);
 
     const weekDays = ['Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira'];
 
@@ -101,6 +155,35 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
     };
 
     useEffect(() => {
+        if (!selectedPatient?.id) {
+            setPatientAbsences({});
+            return;
+        }
+        const fetchPatientAbsences = async () => {
+            try {
+                const { data, error } = await supabase
+                    .from('appointments')
+                    .select('specialty_id')
+                    .eq('patient_id', selectedPatient.id)
+                    .eq('status', 'absent')
+                    .is('deleted_at', null);
+                if (!error && data) {
+                    const counts: { [key: string]: number } = {};
+                    data.forEach((a: any) => {
+                        if (a.specialty_id) {
+                            counts[a.specialty_id] = (counts[a.specialty_id] || 0) + 1;
+                        }
+                    });
+                    setPatientAbsences(counts);
+                }
+            } catch (err) {
+                console.error('Error fetching patient absences:', err);
+            }
+        };
+        fetchPatientAbsences();
+    }, [selectedPatient?.id]);
+
+    useEffect(() => {
         const fetchData = async () => {
             // Priority: Load options first
             const { data: specData } = await supabase.from('specialties').select('id, name').or('name.ilike.%psicolo%,name.ilike.%fisiotera%,name.ilike.%acupuntu%');
@@ -109,10 +192,11 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
             const allDoctors = docData || [];
             if (docData) setDoctors(docData);
 
-            // 1. Handle pre-selected date/doctor from navigation state (Fallback)
-            const state = location.state as { preSelectedDate?: string, selectedDoctorId?: string };
+            // 1. Handle pre-selected date/doctor/time from navigation state (Fallback)
+            const state = location.state as { preSelectedDate?: string, selectedDoctorId?: string, preSelectedTime?: string };
             let effectiveDate = state?.preSelectedDate || '';
             let effectiveDoctorId = state?.selectedDoctorId || '';
+            let effectiveTime = state?.preSelectedTime || '';
 
             // 2. Handle initialData (Primary source from AppointmentList coordinator)
             if (initialData) {
@@ -120,9 +204,10 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                 const patient = initialData.patients || plan.patient || initialData.patient;
 
                 // Case A: Editing existing plan or prefilled creation
-                if (plan.id || initialData.date || initialData.doctor_id) {
+                if (plan.id || initialData.date || initialData.doctor_id || initialData.schedule_time) {
                     if (initialData.date) effectiveDate = initialData.date;
                     if (initialData.doctor_id) effectiveDoctorId = initialData.doctor_id;
+                    if (initialData.schedule_time) effectiveTime = initialData.schedule_time;
 
                     if (plan.id) {
                         // Full edit mode
@@ -136,7 +221,13 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                             });
                             setPatientSearch(patient.name || '');
                             setNewPatientCPF(patient.cpf || '');
-                            setNewPatientPhone(patient.phone || '');
+                            
+                            const [p1, p2] = (patient.phone || '').split(' / ');
+                            setNewPatientPhone(p1 || '');
+                            setNewPatientPhone2(p2 || '');
+                            if (p2) setShowPhone2(true);
+                            else setShowPhone2(false);
+
                             if (patient.birth_date) setBirthDate(patient.birth_date);
                         }
 
@@ -157,6 +248,23 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                         effectiveDate = '';
                         effectiveDoctorId = '';
                     }
+                } else if (patient && (patient.id || initialData.patient_id)) {
+                    setSelectedPatient({
+                        id: initialData.patient_id || patient.id,
+                        name: patient.name || '',
+                        cpf: patient.cpf || '',
+                        phone: patient.phone || '',
+                        birth_date: patient.birth_date || '',
+                        is_sus: !!patient.is_sus
+                    });
+                    setPatientSearch(patient.name || '');
+                    setNewPatientCPF(patient.cpf || '');
+                    const [p1, p2] = (patient.phone || '').split(' / ');
+                    setNewPatientPhone(p1 || '');
+                    setNewPatientPhone2(p2 || '');
+                    setShowPhone2(!!p2);
+                    if (patient.birth_date) setBirthDate(patient.birth_date);
+                    setIsSus(!!patient.is_sus);
                 }
             }
 
@@ -181,6 +289,10 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                     setSelectedSpecialtyId(doc.specialty_id);
                     setSelectedDoctorId(doc.id);
                 }
+            }
+
+            if (effectiveTime) {
+                setScheduleTime(effectiveTime);
             }
         };
         fetchData();
@@ -270,14 +382,17 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (loading) return;
+
         let targetPatientId = selectedPatient?.id;
 
         if (!targetPatientId && (!patientSearch || !newPatientCPF || !newPatientPhone)) {
             addToast('Para um novo paciente, preencha Nome, CPF e Telefone', 'error');
             return;
         }
-        if (selectedPatient?.is_blocked) {
-            addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
+        const isSpecialtyBlocked = !!(selectedSpecialtyId && patientAbsences[selectedSpecialtyId] >= 2);
+        if (isSpecialtyBlocked) {
+            addToast('Este paciente está bloqueado para agendamentos nesta especialidade por excesso de faltas.', 'error');
             return;
         }
         if (!selectedPatient && !patientSearch.trim()) {
@@ -357,7 +472,7 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                     addToast(`Paciente já cadastrado como ${existingPatient.name}. Usando cadastro existente.`, 'success');
                     await supabase.from('patients').update({
                         name: patientSearch.trim(),
-                        phone: newPatientPhone,
+                        phone: [newPatientPhone, newPatientPhone2].filter(p => p.trim()).join(' / '),
                         birth_date: birthDate || null,
                         is_sus: isSus ? true : undefined
                     }).eq('id', targetPatientId);
@@ -366,26 +481,21 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                     const broadNameSearch = patientSearch.trim();
 
                     const { data: nameResults } = await supabase
-                        .from('patients')
-                        .select('id, name, is_blocked')
-                        .ilike('name', `%${broadNameSearch}%`)
-                        .eq('phone', newPatientPhone);
+                        .rpc('search_patients', { search_term: patientSearch.trim() })
+                        .select('id, name, is_blocked, phone');
 
-                    if (nameResults && nameResults.length > 0) {
-                        const matchedPatient = nameResults.find(p =>
-                            normalizeString(p.name) === normalizeString(patientSearch.trim())
+                    if (Array.isArray(nameResults) && nameResults.length > 0) {
+                        const matchedPatient = nameResults.find((p: any) =>
+                            normalizeString(p.name) === normalizeString(patientSearch.trim()) &&
+                            (!newPatientPhone || normalizeString(p.phone) === normalizeString(newPatientPhone))
                         );
 
                         if (matchedPatient) {
-                            if (matchedPatient.is_blocked) {
-                                addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
-                                setLoading(false);
-                                return;
-                            }
                             targetPatientId = matchedPatient.id;
                             addToast(`Paciente já cadastrado. Usando cadastro existente.`, 'success');
                             await supabase.from('patients').update({
                                 cpf: newPatientCPF,
+                                phone: [newPatientPhone, newPatientPhone2].filter(p => p.trim()).join(' / '),
                                 birth_date: birthDate || null,
                                 is_sus: isSus ? true : undefined
                             }).eq('id', targetPatientId);
@@ -399,7 +509,7 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                             .insert([{
                                 name: patientSearch,
                                 cpf: newPatientCPF,
-                                phone: newPatientPhone,
+                                phone: [newPatientPhone, newPatientPhone2].filter(p => p.trim()).join(' / '),
                                 birth_date: birthDate || null,
                                 is_sus: isSus
                             }])
@@ -419,6 +529,22 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                         } else {
                             targetPatientId = newPatient.id;
                         }
+
+            if (targetPatientId && selectedSpecialtyId) {
+                const { data: specAbs } = await supabase
+                    .from('appointments')
+                    .select('id')
+                    .eq('patient_id', targetPatientId)
+                    .eq('specialty_id', selectedSpecialtyId)
+                    .eq('status', 'absent')
+                    .is('deleted_at', null);
+
+                if (specAbs && specAbs.length >= 2) {
+                    addToast('Este paciente está bloqueado para agendamentos nesta especialidade por excesso de faltas.', 'error');
+                    setLoading(false);
+                    return;
+                }
+            }
                     }
                 }
             }
@@ -426,7 +552,11 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                 // Update existing selected patient
                 // Only update is_sus if it's true (don't remove it if unchecked for this specific plan, unless we want to force sync?)
                 // User said "logo ele sempre será". So if true -> set true. If false -> ignore?
-                const updatePayload: any = { cpf: newPatientCPF, phone: newPatientPhone, birth_date: birthDate || null };
+                const updatePayload: any = { 
+                    cpf: newPatientCPF, 
+                    phone: [newPatientPhone, newPatientPhone2].filter(p => p.trim()).join(' / '), 
+                    birth_date: birthDate || null 
+                };
                 // Always sync is_sus status to the patient record
                 if (isSus) updatePayload.is_sus = true;
 
@@ -723,7 +853,12 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
             }
         } catch (error: any) {
             console.error('Error saving therapy plan:', error);
-            if (error.message?.includes('JWT')) { addToast('Sessão expirada. Redirecionando...', 'error'); await supabase.auth.signOut(); window.location.reload(); }
+            if (error.message?.includes('JWT')) {
+                addToast('Sessão expirada. Redirecionando...', 'error');
+                supabase.auth.signOut().catch(() => {}).finally(() => {
+                    window.location.reload();
+                });
+            }
             else addToast(`Erro ao salvar plano de terapia: ${error.message || 'Erro desconhecido'}`, 'error');
         } finally { setLoading(false); }
     };
@@ -738,6 +873,8 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                     patients={patients} setPatients={setPatients}
                     newPatientCPF={newPatientCPF} setNewPatientCPF={setNewPatientCPF}
                     newPatientPhone={newPatientPhone} setNewPatientPhone={setNewPatientPhone}
+                    newPatientPhone2={newPatientPhone2} setNewPatientPhone2={setNewPatientPhone2}
+                    showPhone2={showPhone2} setShowPhone2={setShowPhone2}
                     formatPatientName={formatPatientName} formatCPF={formatCPF} formatPhone={formatPhone} addToast={addToast}
                 />
 
@@ -792,7 +929,7 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
                     isPaying={isPaying} setIsPaying={setIsPaying}
                     pricePerSession={pricePerSession} setPricePerSession={setPricePerSession}
                     isSus={isSus} setIsSus={setIsSus} loading={loading}
-                    isBlocked={selectedPatient?.is_blocked === true}
+                    isBlocked={!!(selectedSpecialtyId && patientAbsences[selectedSpecialtyId] >= 2)}
                     socialPrice={profile?.social_price || 15}
                 />
 
@@ -819,6 +956,6 @@ const TherapySessionForm: React.FC<TherapySessionFormProps> = ({ isModal = false
             </fieldset>
         </form>
     );
-};
+});
 
 export default TherapySessionForm;

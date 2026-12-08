@@ -7,6 +7,7 @@ interface Toast {
     id: string;
     message: string;
     type: ToastType;
+    isExiting?: boolean;
 }
 
 interface ToastContextData {
@@ -19,23 +20,26 @@ const ToastContext = createContext<ToastContextData>({} as ToastContextData);
 export const ToastProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const [toasts, setToasts] = useState<Toast[]>([]);
 
+    const removeToast = useCallback((id: string) => {
+        setToasts((state) => state.map((t) => (t.id === id ? { ...t, isExiting: true } : t)));
+        window.setTimeout(() => {
+            setToasts((state) => state.filter((toast) => toast.id !== id));
+        }, 260);
+    }, []);
+
     const addToast = useCallback((message: string, type: ToastType) => {
         const id = Math.random().toString(36).substr(2, 9);
-        setToasts((state) => [...state, { id, message, type }]);
+        setToasts((state) => [...state, { id, message, type, isExiting: false }]);
 
-        setTimeout(() => {
+        window.setTimeout(() => {
             removeToast(id);
-        }, 5000);
-    }, []);
-
-    const removeToast = useCallback((id: string) => {
-        setToasts((state) => state.filter((toast) => toast.id !== id));
-    }, []);
+        }, 4800);
+    }, [removeToast]);
 
     return (
         <ToastContext.Provider value={{ addToast, removeToast }}>
             {children}
-            <div className="fixed top-4 right-4 z-[9999] space-y-3 pointer-events-none">
+            <div className="fixed bottom-[62px] left-2.5 right-2.5 sm:right-auto sm:w-[212px] z-[99999] flex flex-col-reverse gap-2 pointer-events-none overflow-hidden pt-2">
                 {toasts.map((toast) => (
                     <ToastCard key={toast.id} toast={toast} onRemove={removeToast} />
                 ))}
@@ -46,36 +50,46 @@ export const ToastProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
 const ToastCard: React.FC<{ toast: Toast; onRemove: (id: string) => void }> = ({ toast, onRemove }) => {
     const icons = {
-        success: <CheckCircle className="w-5 h-5 text-emerald-500" />,
-        error: <AlertCircle className="w-5 h-5 text-rose-500" />,
-        info: <Info className="w-5 h-5 text-blue-500" />,
-        warning: <AlertCircle className="w-5 h-5 text-white" />,
+        success: <CheckCircle className="w-4 h-4 text-emerald-400" />,
+        error: <AlertCircle className="w-4 h-4 text-rose-400" />,
+        info: <Info className="w-4 h-4 text-indigo-300" />,
+        warning: <AlertCircle className="w-4 h-4 text-amber-300" />,
     };
 
-    const colors = {
-        success: 'border-emerald-100 bg-emerald-50 text-emerald-900',
-        error: 'border-rose-100 bg-rose-50 text-rose-900',
-        info: 'border-blue-100 bg-blue-50 text-blue-900',
-        warning: 'border-blue-600 bg-blue-600 text-white shadow-blue-500/20',
+    const accents = {
+        success: 'before:bg-emerald-400',
+        error: 'before:bg-rose-400',
+        info: 'before:bg-indigo-400',
+        warning: 'before:bg-amber-400',
+    };
+
+    const iconBg = {
+        success: 'bg-emerald-500/20',
+        error: 'bg-rose-500/20',
+        info: 'bg-indigo-500/20',
+        warning: 'bg-amber-500/20',
     };
 
     return (
         <div
             className={`
-        pointer-events-auto
-        flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg shadow-slate-900/5
-        min-w-[300px] max-w-md
-        animate-in slide-in-from-right-full fade-in duration-300
-        ${colors[toast.type]}
-      `}
+                pointer-events-auto relative overflow-hidden lumen-toast-card
+                flex items-center gap-2.5 px-3 py-2.5 rounded-xl
+                before:content-[''] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-1 before:rounded-r-full
+                ${toast.isExiting ? 'lumen-toast-exit' : 'lumen-toast-enter'}
+                ${accents[toast.type]}
+            `}
         >
-            <div className="flex-shrink-0">{icons[toast.type]}</div>
-            <div className="flex-1 font-bold text-[13px] leading-tight">{toast.message}</div>
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${iconBg[toast.type]}`}>
+                {icons[toast.type]}
+            </div>
+            <div className="flex-1 text-slate-50 font-semibold text-[11px] leading-snug">{toast.message}</div>
             <button
                 onClick={() => onRemove(toast.id)}
-                className="p-1 rounded-lg hover:bg-white/10 transition-colors"
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+                title="Fechar"
             >
-                <X className={`w-4 h-4 ${toast.type === 'warning' ? 'text-white' : 'opacity-50 hover:opacity-100'}`} />
+                <X className="w-3.5 h-3.5" />
             </button>
         </div>
     );

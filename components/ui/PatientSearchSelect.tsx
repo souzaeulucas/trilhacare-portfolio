@@ -65,40 +65,31 @@ const PatientSearchSelect: React.FC<PatientSearchSelectProps> = ({
                 const cleanNumericValue = value.replace(/\D/g, '');
                 const isNumeric = /^\d+$/.test(cleanNumericValue);
 
-                let query = supabase
-                    .from('patients')
-                    .select('id, name, cpf, phone, birth_date, is_blocked, is_sus, condition')
-                    .limit(100); // Increased limit to allow client-side filtering and broad results
+                let queryData: PatientSearchResult[] = [];
+                let queryError: any = null;
 
                 if (isNumeric && cleanNumericValue.length >= 5) {
                     const formattedCPF = cleanNumericValue.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
-                    query = query.or(`cpf.eq.${value},cpf.eq.${cleanNumericValue},cpf.eq.${formattedCPF},phone.ilike.%${value}%`);
+                    const { data, error } = await supabase
+                        .from('patients')
+                        .select('id, name, cpf, phone, birth_date, is_blocked, is_sus, condition')
+                        .or(`cpf.eq."${value}",cpf.eq."${cleanNumericValue}",cpf.eq."${formattedCPF}",phone.ilike."%${value}%"`)
+                        .limit(100);
+                    queryData = data || [];
+                    queryError = error;
                 } else {
-                    const terms = cleanTerm.split(/\s+/).filter(Boolean);
-
-                    if (isNumeric && cleanNumericValue.length > 0) {
-                        query = query.or(`cpf.ilike.%${cleanNumericValue}%,phone.ilike.%${cleanNumericValue}%,name.ilike.${getWildcardPattern(cleanTerm)}`);
-                    } else if (terms.length > 0) {
-                        // Use wildcard pattern for the first term to be more inclusive
-                        terms.forEach((term, index) => {
-                            if (index === 0) {
-                                query = query.ilike('name', getWildcardPattern(term));
-                            } else {
-                                query = query.ilike('name', `%${term}%`);
-                            }
-                        });
-                    } else {
-                        query = query.ilike('name', getWildcardPattern(cleanTerm));
-                    }
+                    const { data, error } = await supabase
+                        .rpc('search_patients', { search_term: cleanTerm })
+                        .limit(100);
+                    queryData = data || [];
+                    queryError = error;
                 }
 
-                query = query.order('name');
-                const { data, error } = await query;
-
-                if (error) throw error;
+                if (queryError) throw queryError;
+                
                 // Final client-side filter to refine results (accent insensitive)
                 const normalizedSearch = normalizeText(cleanTerm);
-                const finalResults = (data || []).sort((a, b) => {
+                const finalResults = (queryData || []).sort((a, b) => {
                     // Boost exact matches or starts-with matches
                     const aNorm = normalizeText(a.name);
                     const bNorm = normalizeText(b.name);
@@ -117,25 +108,6 @@ const PatientSearchSelect: React.FC<PatientSearchSelectProps> = ({
                     const searchParts = normalizedSearch.split(/\s+/).filter(Boolean);
                     return searchParts.every(part => pNorm.includes(part));
                 });
-
-                // If results are empty and it was a name search, try a broader search to catch accent variations
-                if (finalResults.length === 0 && !isNumeric && cleanTerm.length >= 2) {
-                    const firstChar = cleanTerm[0];
-                    const { data: broadData } = await supabase
-                        .from('patients')
-                        .select('id, name, cpf, phone, birth_date, is_blocked, is_sus, condition')
-                        .ilike('name', `${firstChar}%`)
-                        .limit(200);
-
-                    if (broadData) {
-                        const searchParts = normalizedSearch.split(/\s+/).filter(Boolean);
-                        const broadResults = broadData.filter(p => {
-                            const pNorm = normalizeText(p.name);
-                            return searchParts.every(part => pNorm.includes(part));
-                        });
-                        finalResults.push(...broadResults);
-                    }
-                }
 
                 setResults(finalResults.slice(0, 20)); // Limit displayed results
                 if (onResults) onResults(finalResults.slice(0, 20));
@@ -164,7 +136,8 @@ const PatientSearchSelect: React.FC<PatientSearchSelectProps> = ({
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
         if (!isOpen) {
-            if (e.key === 'ArrowDown' || e.key === 'Enter') {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
                 setIsOpen(true);
             }
             return;
@@ -266,7 +239,7 @@ const PatientSearchSelect: React.FC<PatientSearchSelectProps> = ({
 
             {/* Dropdown Results */}
             {isOpen && value.trim().length > 0 && (
-                <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-xl border border-slate-200 shadow-2xl z-[9999] max-h-60 overflow-y-auto animate-in fade-in zoom-in-95 duration-200 custom-scrollbar">
+                <div className="absolute top-full left-0 right-0 mt-2 glass-dropdown rounded-xl z-[9999] max-h-60 overflow-y-auto animate-in fade-in zoom-in-95 duration-200 custom-scrollbar">
                     {results.length > 0 ? (
                         results.map((patient, index) => (
                             <button
@@ -278,11 +251,10 @@ const PatientSearchSelect: React.FC<PatientSearchSelectProps> = ({
                                     w-full text-left px-4 py-3 flex items-center justify-between
                                     border-b border-slate-50 last:border-0 transition-colors
                                     ${index === activeIndex ? 'bg-indigo-50' : 'hover:bg-slate-50'}
-                                    ${patient.is_blocked ? 'bg-rose-50/50 hover:bg-rose-50' : ''}
                                 `}
                             >
                                 <div>
-                                    <p className={`text-sm font-bold ${patient.is_blocked ? 'text-rose-700' : 'text-slate-700'}`}>
+                                    <p className="text-sm font-bold text-slate-700">
                                         {patient.name}
                                     </p>
                                     <div className="flex items-center gap-2 mt-0.5">

@@ -1,6 +1,8 @@
 export const getWhatsAppLink = (phone: string, message?: string) => {
     if (!phone) return '';
-    const cleanPhone = phone.replace(/\D/g, '');
+    // If phone contains multiple numbers (e.g. joined by ' / '), use the first one
+    const firstPhone = phone.split('/')[0].trim();
+    const cleanPhone = firstPhone.replace(/\D/g, '');
     const baseUrl = `https://api.whatsapp.com/send?phone=55${cleanPhone}`;
     
     if (message) {

@@ -1,7 +1,15 @@
+/**
+ * @component AppointmentList
+ * @description Gestor de Fila de Espera e Agendamentos.
+ * Implementa abas para triagem de pendentes, fila SUS e controle de agendados,
+ * com filtros dinâmicos de especialidade e profissional.
+ */
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { supabase } from '../../services/supabase';
 import { format, parseISO } from 'date-fns';
-import { Plus, Calendar, Clock, User, Stethoscope, Trash2, Pencil, Filter, X, SquareCheck, Square, CircleAlert, Info, Search, Star, Activity, Check, ChevronDown, ChevronUp, XCircle, AlertCircle } from 'lucide-react';
+import { 
+    Plus, Calendar, Clock, User, Stethoscope, Trash2, Edit3, SlidersHorizontal, X, CheckSquare, Square, CircleAlert, Info, Search, Star, Activity, Check, ChevronDown, ChevronUp, XCircle, AlertCircle, Eye, EyeOff, Users, FileSpreadsheet, FileText
+} from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import ModernMonthPicker from '../../components/ui/ModernMonthPicker';
 import ModernSelect from '../../components/ui/ModernSelect';
@@ -11,6 +19,7 @@ import ConfirmModal from '../../components/ConfirmModal';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, TRILHACARE_PDF_COLORS } from '../../utils/pdfBranding';
 import { Appointment } from '../../types';
 import AppointmentModal from '../../components/Modals/AppointmentModal';
 import RecycleBinModal from '../../components/Modals/RecycleBinModal';
@@ -19,6 +28,7 @@ import { openWhatsApp, processWhatsAppTemplate } from '../../utils/whatsapp';
 import { Copy, MessageCircle } from 'lucide-react';
 
 import { normalizeString, includesNormalized } from '../../utils/string';
+import PatientWaitingBadge from '../../components/PatientWaitingBadge';
 
 const AppointmentList: React.FC = () => {
     const { addToast } = useToast();
@@ -26,13 +36,16 @@ const AppointmentList: React.FC = () => {
     const navigate = useNavigate();
     const location = useLocation() as any;
     const [appointments, setAppointments] = useState<Appointment[]>([]);
+    const [queueAppointments, setQueueAppointments] = useState<any[]>([]);
     const [doctors, setDoctors] = useState<any[]>([]);
     const [specialties, setSpecialties] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [completingIds, setCompletingIds] = useState<string[]>([]);
     const [activeTab, setActiveTab] = useState<'pending' | 'official' | 'sus'>('pending');
-    const [sortOrder, setSortOrder] = useState<'oldest' | 'newest' | 'az' | 'za'>('newest');
+    const [sortOrder, setSortOrder] = useState<'oldest' | 'newest' | 'az' | 'za'>('oldest');
     const [currentPage, setCurrentPage] = useState(1);
+    const [highlightId, setHighlightId] = useState<string | null>(null);
     const [globalCounts, setGlobalCounts] = useState({ pending: 0, official: 0, sus: 0 }); // Global counts
     const [systemSettings, setSystemSettings] = useState<Record<string, string>>({});
     const ITEMS_PER_PAGE = 15;
@@ -60,7 +73,8 @@ const AppointmentList: React.FC = () => {
             specialty: '',
             search: '',
             type: '',
-            onlyUrgent: false
+            onlyUrgent: false,
+            hideInternal: false
         };
     });
 
@@ -213,8 +227,25 @@ const AppointmentList: React.FC = () => {
             hasChanges = true;
         }
 
+        let nextTab = activeTab;
         if (location.state?.targetTab) {
-            setActiveTab(location.state.targetTab);
+            nextTab = location.state.targetTab;
+            setActiveTab(nextTab);
+            hasChanges = true;
+        }
+
+        if (location.state?.highlightId) {
+            setHighlightId(location.state.highlightId);
+            setTimeout(() => setHighlightId(null), 7000);
+            hasChanges = true;
+        }
+
+        if (location.state?.refreshKey && nextTab === activeTab) {
+            fetchData();
+            fetchGlobalCounts();
+            hasChanges = true;
+        } else if (location.state?.refreshKey) {
+            fetchGlobalCounts();
             hasChanges = true;
         }
 
@@ -223,6 +254,30 @@ const AppointmentList: React.FC = () => {
             navigate(location.pathname + location.search, { replace: true, state: {} });
         }
     }, [location.state, navigate, location.pathname, location.search]);
+
+    // Clear selected cards on ESC or click outside
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && selectedIds.length > 0) {
+                setSelectedIds([]);
+            }
+        };
+
+        const handleClickOutside = (e: MouseEvent) => {
+            const target = e.target as HTMLElement;
+            if (!target.closest('[id^="apt-"]') && !target.closest('.fixed') && selectedIds.length > 0) {
+                setSelectedIds([]);
+            }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        document.addEventListener('mousedown', handleClickOutside);
+
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            document.removeEventListener('mousedown', handleClickOutside);
+        };
+    }, [selectedIds.length]);
 
     // Sincronizar campos de busca quando os filtros mudam via navegação
     useEffect(() => {
@@ -243,88 +298,237 @@ const AppointmentList: React.FC = () => {
         }
     }, [filters.doctor, filters.specialty, doctors, specialties]);
 
-    // 4. Fetch data stable
-    const fetchData = React.useCallback(async () => {
-        try {
-            setLoading(true);
-            let query = supabase
-                .from('appointments')
-                .select(`
-                    id, date, type, status, patient_id, doctor_id, specialty_id, notes, created_at, treatment_plan_id,
-                    is_internal_referral, is_sus,
-                    patients (id, name, phone, cpf, birth_date, condition, is_sus),
-                    doctors (id, name, specialty_id, spec:specialties (name)),
-                    specialty:specialties!specialty_id (name),
-                    creator:profiles!created_by (full_name, email),
-                    treatment_plans (id, is_sus)
-                `)
-                .is('deleted_at', null);
-
-            // Apply Server-side filters
-            if (activeTab === 'official') {
-                query = query.eq('status', 'official');
-            } else if (activeTab === 'sus') {
-                query = query.eq('status', 'waiting_sus');
-            } else {
-                // Modified: Exclude appointments that are part of a treatment plan (Session Management)
-                // These are already managed in the Agenda and should not appear as 'Pending' requests here.
-                query = query.neq('status', 'official').neq('status', 'waiting_sus').is('treatment_plan_id', null);
-            }
-
-            if (filters.month) {
-                const startDate = `${filters.month}-01`;
-                const endDate = new Date(new Date(startDate).setMonth(new Date(startDate).getMonth() + 1)).toISOString().split('T')[0];
-                query = query.gte('date', startDate).lt('date', endDate);
-            }
-
-            if (filters.doctor) {
-                if (filters.doctor === 'unassigned') {
-                    query = query.is('doctor_id', null);
-                } else {
-                    query = query.eq('doctor_id', filters.doctor);
+    // Auto-fix stuck SUS appointments for admin
+    useEffect(() => {
+        if (!isAdmin) return;
+        const fixData = async () => {
+            const fixed = localStorage.getItem('clinicafacil_sus_fixed_2');
+            if (fixed) return;
+            try {
+                const { data: apts } = await supabase.from('appointments').select('id, specialty_id').eq('status', 'waiting_sus');
+                if (!apts || apts.length === 0) {
+                    localStorage.setItem('clinicafacil_sus_fixed_2', 'true');
+                    return;
                 }
+                const { data: specs } = await supabase.from('specialties').select('id, is_sus_exclusive');
+                const specMap = new Map(specs?.map(s => [s.id, s.is_sus_exclusive]));
+                
+                const toFix = apts.filter(a => !specMap.get(a.specialty_id));
+                if (toFix.length > 0) {
+                    const ids = toFix.map(a => a.id);
+                    await supabase.from('appointments').update({ status: 'scheduled' }).in('id', ids);
+                    console.log(`Fixed ${ids.length} appointments.`);
+                }
+                localStorage.setItem('clinicafacil_sus_fixed_2', 'true');
+            } catch (e) {
+                console.error('Failed to auto-fix SUS:', e);
             }
-            if (filters.specialty) query = query.eq('specialty_id', filters.specialty);
-            if (filters.type) query = query.eq('type', filters.type);
-            if (filters.onlyUrgent) query = query.eq('status', 'urgent');
+        };
+        fixData();
+    }, [isAdmin]);
 
-            // Removed server-side search to allow accent-insensitive client-side filtering via includesNormalized
-
-            // Ordering - Always use assignment date for consistency as requested
-            query = query.order('date', { ascending: sortOrder === 'oldest' });
-
-            const [aptRes, docRes, specRes, pendingCountRes, officialCountRes, susCountRes] = await Promise.all([
-                query.limit(1000), // Increased limit
-                supabase.from('doctors').select('id, name').order('name'),
-                supabase.from('specialties').select('id, name').order('name'),
+    // Fetch Global Counts independently
+    const fetchGlobalCounts = React.useCallback(async () => {
+        try {
+            const [pendingCountRes, officialCountRes, susCountRes] = await Promise.all([
                 supabase.from('appointments').select('*', { count: 'exact', head: true }).is('deleted_at', null).neq('status', 'official').neq('status', 'waiting_sus').is('treatment_plan_id', null),
                 supabase.from('appointments').select('*', { count: 'exact', head: true }).is('deleted_at', null).eq('status', 'official'),
                 supabase.from('appointments').select('*', { count: 'exact', head: true }).is('deleted_at', null).eq('status', 'waiting_sus')
             ]);
-
-            if (aptRes.error) throw aptRes.error;
-            setAppointments((aptRes.data as any) || []);
             setGlobalCounts({
                 pending: pendingCountRes.count || 0,
                 official: officialCountRes.count || 0,
                 sus: susCountRes.count || 0
             });
+        } catch (e) {
+            console.error('Failed to fetch counts:', e);
+        }
+    }, []);
+
+    // Fetch Static Data independently
+    const fetchStaticData = React.useCallback(async () => {
+        try {
+            const [docRes, specRes, settingsData] = await Promise.all([
+                supabase.from('doctors').select('id, name').order('name'),
+                supabase.from('specialties').select('id, name').order('name'),
+                supabase.from('system_settings').select('key, value')
+            ]);
+            
             if (docRes.data) setDoctors(docRes.data);
             if (specRes.data) setSpecialties(specRes.data);
-
-            // Fetch system settings for WhatsApp templates
-            const { data: settingsData } = await supabase.from('system_settings').select('key, value');
-            if (settingsData) {
-                const settingsMap = settingsData.reduce((acc: any, s: any) => ({ ...acc, [s.key]: s.value }), {});
+            if (settingsData.data) {
+                const settingsMap = settingsData.data.reduce((acc: any, s: any) => ({ ...acc, [s.key]: s.value }), {});
                 setSystemSettings(settingsMap);
             }
+        } catch (e) {
+            console.error('Failed to fetch static data:', e);
+        }
+    }, []);
+
+    // Fetch static data and initial counts on mount
+    useEffect(() => {
+        fetchStaticData();
+        fetchGlobalCounts();
+    }, [fetchStaticData, fetchGlobalCounts]);
+
+    // 4. Fetch dynamic appointments list
+    const fetchData = React.useCallback(async () => {
+        try {
+            setLoading(true);
+
+            // Resolve matching IDs if search is present to allow server-side filtering
+            let resolvedIds: { pIds: string[], dIds: string[], sIds: string[] } | null = null;
+            if (filters.search) {
+                const search = filters.search.trim().replace(/[%_]/g, '');
+                if (search) {
+                    const pattern = `%${search}%`;
+                    const [pRes, dRes, sRes] = await Promise.all([
+                        supabase.rpc('search_patients', { search_term: search }).select('id').limit(100),
+                        supabase.from('doctors').select('id').ilike('name', pattern).limit(50),
+                        supabase.from('specialties').select('id').ilike('name', pattern).limit(50)
+                    ]);
+
+                    resolvedIds = {
+                        pIds: Array.isArray(pRes.data) ? pRes.data.map((p: any) => p.id) : [],
+                        dIds: dRes.data?.map((d: any) => d.id) || [],
+                        sIds: sRes.data?.map((s: any) => s.id) || []
+                    };
+                }
+            }
+
+            const buildAppointmentsQuery = () => {
+                let query = supabase
+                    .from('appointments')
+                    .select(`
+                        id, date, type, status, patient_id, doctor_id, specialty_id, notes, created_at, treatment_plan_id,
+                        is_internal_referral, is_sus,
+                        patients (id, name, phone, cpf, birth_date, condition, is_sus, unexcused_absences, is_blocked),
+                        doctors (id, name, specialty_id, spec:specialties (name)),
+                        specialty:specialties!specialty_id (name),
+                        creator:profiles!created_by (full_name, email),
+                        treatment_plans (id, is_sus)
+                    `)
+                    .is('deleted_at', null);
+
+                // Apply Server-side filters
+                if (activeTab === 'official') {
+                    query = query.eq('status', 'official');
+                } else if (activeTab === 'sus') {
+                    query = query.eq('status', 'waiting_sus');
+                } else {
+                    // Modified: Exclude appointments that are part of a treatment plan or are recorded absences
+                    query = query
+                        .neq('status', 'official')
+                        .neq('status', 'waiting_sus')
+                        .neq('status', 'absent')
+                        .neq('status', 'absent_justified')
+                        .is('treatment_plan_id', null);
+                }
+
+                if (filters.month) {
+                    const startDate = `${filters.month}-01`;
+                    const endDate = new Date(new Date(startDate).setMonth(new Date(startDate).getMonth() + 1)).toISOString().split('T')[0];
+                    query = query.gte('date', startDate).lt('date', endDate);
+                }
+
+                if (filters.doctor) {
+                    if (filters.doctor === 'unassigned') {
+                        query = query.is('doctor_id', null);
+                    } else {
+                        query = query.eq('doctor_id', filters.doctor);
+                    }
+                }
+                if (filters.specialty) query = query.eq('specialty_id', filters.specialty);
+                if (filters.type) query = query.eq('type', filters.type);
+                if (filters.onlyUrgent) query = query.eq('status', 'urgent');
+
+                if (resolvedIds) {
+                    const orConditions: string[] = [];
+                    if (resolvedIds.pIds.length > 0) orConditions.push(`patient_id.in.(${resolvedIds.pIds.join(',')})`);
+                    if (resolvedIds.dIds.length > 0) orConditions.push(`doctor_id.in.(${resolvedIds.dIds.join(',')})`);
+                    if (resolvedIds.sIds.length > 0) orConditions.push(`specialty_id.in.(${resolvedIds.sIds.join(',')})`);
+
+                    if (orConditions.length > 0) {
+                        query = query.or(orConditions.join(','));
+                    } else {
+                        // No matches found for the search term, force an empty result set
+                        query = query.eq('id', '00000000-0000-0000-0000-000000000000');
+                    }
+                }
+
+                // Ordering - Always use assignment date for consistency as requested
+                return query.order('date', { ascending: sortOrder === 'oldest' });
+            };
+
+            let fetchedAppointments: any[] = [];
+            if (activeTab === 'official') {
+                const { data, error } = await buildAppointmentsQuery().limit(1000);
+                if (error) throw error;
+                fetchedAppointments = (data as any) || [];
+            } else {
+                // Paginate pending/SUS waitlists so Postgrest's 1000-row cap never drops newer priority cards
+                let from = 0;
+                const batchSize = 1000;
+                const maxRows = 5000;
+                while (from < maxRows) {
+                    const { data, error } = await buildAppointmentsQuery().range(from, from + batchSize - 1);
+                    if (error) throw error;
+                    if (!data || data.length === 0) break;
+                    fetchedAppointments = fetchedAppointments.concat(data);
+                    if (data.length < batchSize) break;
+                    from += batchSize;
+                }
+            }
+            setAppointments(fetchedAppointments);
+
+            // Extract unique specialty IDs from fetched appointments
+            const specialtyIds = Array.from(new Set(fetchedAppointments.map((a: any) => a.specialty_id).filter(Boolean)));
+
+            if (specialtyIds.length > 0) {
+                // Fetch queue appointments dynamically for these specialties using pagination to bypass Postgrest 1000-row limit
+                let allQueueData: any[] = [];
+                let from = 0;
+                let to = 999;
+                let hasMore = true;
+
+                while (hasMore) {
+                    const { data: queueData, error: queueError } = await supabase
+                        .from('appointments')
+                        .select('id, date, status, specialty_id, type, is_internal_referral, treatment_plan_id, created_at')
+                        .is('deleted_at', null)
+                        .eq('type', 'Primeira Consulta')
+                        .neq('status', 'official')
+                        .in('specialty_id', specialtyIds)
+                        .range(from, to);
+
+                    if (queueError) throw queueError;
+
+                    if (queueData && queueData.length > 0) {
+                        allQueueData = [...allQueueData, ...queueData];
+                        if (queueData.length < 1000) {
+                            hasMore = false;
+                        } else {
+                            from += 1000;
+                            to += 1000;
+                        }
+                    } else {
+                        hasMore = false;
+                    }
+                }
+
+                setQueueAppointments(allQueueData);
+            } else {
+                setQueueAppointments([]);
+            }
+
         } catch (error: any) {
             console.error('Error fetching data:', error);
             const msg = error.message || '';
             if (msg.includes('JWT') || msg.includes('jwt')) {
                 addToast('Sessão expirada. Redirecionando...', 'error');
-                await supabase.auth.signOut();
-                window.location.reload();
+                supabase.auth.signOut().catch(() => {}).finally(() => {
+                    window.location.reload();
+                });
             } else {
                 addToast(`Erro ao carregar agendamentos: ${msg}`, 'error');
             }
@@ -334,6 +538,13 @@ const AppointmentList: React.FC = () => {
     }, [addToast, activeTab, filters, sortOrder]); // Added dependencies to useCallback
 
     // 5. Filter Logic (Memoized)
+    const getPriorityRank = (apt: { status?: string; is_internal_referral?: boolean }, ignoreStatusPriority = false) => {
+        if (!ignoreStatusPriority && apt.status === 'try_sooner') return 3;
+        if (apt.is_internal_referral) return 2;
+        if (!ignoreStatusPriority && apt.status === 'urgent') return 1;
+        return 0;
+    };
+
     const filteredAppointments = useMemo(() => {
         // Most filtering is now server-side, but we keep client-side search for doctors/specialties 
         // if needed or as a fallback. For simplicity, we trust server-side results here.
@@ -359,31 +570,92 @@ const AppointmentList: React.FC = () => {
                     !includesNormalized(specialtyName, search)) return false;
             }
 
+            // 3. Hide internal referrals filter
+            if (filters.hideInternal && apt.is_internal_referral) {
+                return false;
+            }
+
             return true;
         }).sort((a, b) => {
-            // Priority 1: Internal Referral (Top precedence)
-            if (a.is_internal_referral && !b.is_internal_referral) return -1;
-            if (!a.is_internal_referral && b.is_internal_referral) return 1;
+            // Priority 1: Tentar Antes -> Priority 2: Médico Interno -> Priority 3: Urgente -> Demais
+            const rankDiff = getPriorityRank(b, activeTab === 'official') - getPriorityRank(a, activeTab === 'official');
+            if (rankDiff !== 0) return rankDiff;
 
-            // Priority 2: Urgency (Second precedence)
-            if (activeTab !== 'official') {
-                if (a.status === 'urgent' && b.status !== 'urgent') return -1;
-                if (a.status !== 'urgent' && b.status === 'urgent') return 1;
-            }
-
-            // Priority 3: Consistency: always sort by appointment date
+            // Priority 3: Date & Created At tie-breaker
             const dateA = new Date(a.date).getTime();
             const dateB = new Date(b.date).getTime();
+            const createdAtA = a.created_at ? new Date(a.created_at).getTime() : 0;
+            const createdAtB = b.created_at ? new Date(b.created_at).getTime() : 0;
 
             switch (sortOrder) {
-                case 'newest': return dateB - dateA;
-                case 'oldest': return dateA - dateB;
-                case 'az': return (a.patients?.name || '').localeCompare(b.patients?.name || '');
-                case 'za': return (b.patients?.name || '').localeCompare(a.patients?.name || '');
-                default: return dateB - dateA;
+                case 'newest': {
+                    if (dateB !== dateA) return dateB - dateA;
+                    if (createdAtB !== createdAtA) return createdAtB - createdAtA;
+                    return (b.id || '').localeCompare(a.id || '');
+                }
+                case 'oldest': {
+                    if (dateA !== dateB) return dateA - dateB;
+                    if (createdAtA !== createdAtB) return createdAtA - createdAtB;
+                    return (a.id || '').localeCompare(b.id || '');
+                }
+                case 'az': {
+                    const nameComp = (a.patients?.name || '').localeCompare(b.patients?.name || '');
+                    if (nameComp !== 0) return nameComp;
+                    if (dateA !== dateB) return dateA - dateB;
+                    return createdAtA - createdAtB;
+                }
+                case 'za': {
+                    const nameComp = (b.patients?.name || '').localeCompare(a.patients?.name || '');
+                    if (nameComp !== 0) return nameComp;
+                    if (dateA !== dateB) return dateA - dateB;
+                    return createdAtA - createdAtB;
+                }
+                default: {
+                    if (dateB !== dateA) return dateB - dateA;
+                    if (createdAtB !== createdAtA) return createdAtB - createdAtA;
+                    return (b.id || '').localeCompare(a.id || '');
+                }
             }
         });
-    }, [appointments, filters.search, activeTab, sortOrder]);
+    }, [appointments, filters.search, filters.hideInternal, activeTab, sortOrder]);
+
+    const getQueuePosition = React.useCallback((aptId: string, specialtyId: string, aptType?: string) => {
+        if (!specialtyId) return null;
+        if (activeTab === 'official') return null; // No queue for official
+        if (aptType && aptType !== 'Primeira Consulta') return null;
+
+        // Filter the raw queueAppointments array by the same logical queue, only counting first-time patients
+        const queue = queueAppointments.filter(a => {
+            if (activeTab === 'sus' && a.status !== 'waiting_sus') return false;
+            if (activeTab === 'pending' && (a.status === 'official' || a.status === 'waiting_sus')) return false;
+            if (a.specialty_id !== specialtyId) return false;
+            if (a.type !== 'Primeira Consulta') return false;
+            return true;
+        });
+
+        // Sort by strict queue rules: Tentar Antes -> Médico Interno -> Urgente -> Demais
+        queue.sort((a, b) => {
+            const rankDiff = getPriorityRank(b) - getPriorityRank(a);
+            if (rankDiff !== 0) return rankDiff;
+
+            // Priority 3: Date (oldest first ALWAYS for queue position)
+            const dateA = new Date(a.date).getTime();
+            const dateB = new Date(b.date).getTime();
+            if (dateA !== dateB) return dateA - dateB;
+
+            // Priority 4: Creation timestamp tie-breaker
+            const createdAtA = a.created_at ? new Date(a.created_at).getTime() : 0;
+            const createdAtB = b.created_at ? new Date(b.created_at).getTime() : 0;
+            if (createdAtA !== createdAtB) return createdAtA - createdAtB;
+
+            // Priority 5: Fallback ID tie-breaker
+            return (a.id || '').localeCompare(b.id || '');
+        });
+
+        const pos = queue.findIndex(a => a.id === aptId);
+        if (pos === -1) return null;
+        return { pos: pos + 1, total: queue.length };
+    }, [queueAppointments, activeTab]);
 
     const paginatedAppointments = useMemo(() => {
         const start = (currentPage - 1) * ITEMS_PER_PAGE;
@@ -391,6 +663,26 @@ const AppointmentList: React.FC = () => {
     }, [filteredAppointments, currentPage]);
 
     const totalPages = Math.ceil(filteredAppointments.length / ITEMS_PER_PAGE);
+
+    // Auto-scroll and paginate to highlighted item
+    useEffect(() => {
+        if (highlightId && filteredAppointments.length > 0) {
+            const index = filteredAppointments.findIndex(a => a.id === highlightId);
+            if (index !== -1) {
+                const targetPage = Math.floor(index / ITEMS_PER_PAGE) + 1;
+                if (currentPage !== targetPage) {
+                    setCurrentPage(targetPage);
+                }
+                
+                setTimeout(() => {
+                    const el = document.getElementById(`apt-${highlightId}`);
+                    if (el) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                }, 100);
+            }
+        }
+    }, [highlightId, filteredAppointments, ITEMS_PER_PAGE, currentPage]);
 
     // 6. Callbacks
     const handleFilterChange = React.useCallback((key: keyof typeof filters, value: string) => {
@@ -404,7 +696,7 @@ const AppointmentList: React.FC = () => {
         setSpecialtySearch('');
         setDoctorSearch('');
         startTransition(() => {
-            setFilters({ month: '', doctor: '', specialty: '', search: '', type: '', onlyUrgent: false });
+            setFilters({ month: '', doctor: '', specialty: '', search: '', type: '', onlyUrgent: false, hideInternal: false });
         });
     }, []);
 
@@ -412,30 +704,44 @@ const AppointmentList: React.FC = () => {
         setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
     }, []);
 
+    const pageIds = useMemo(() => paginatedAppointments.map(a => a.id), [paginatedAppointments]);
+    const selectedOnPageCount = useMemo(
+        () => pageIds.filter(id => selectedIds.includes(id)).length,
+        [pageIds, selectedIds]
+    );
+    const allOnPageSelected = pageIds.length > 0 && selectedOnPageCount === pageIds.length;
+
     const toggleSelectAll = React.useCallback(() => {
-        if (selectedIds.length === filteredAppointments.length) {
-            setSelectedIds([]);
+        if (allOnPageSelected) {
+            setSelectedIds(prev => prev.filter(id => !pageIds.includes(id)));
         } else {
-            setSelectedIds(filteredAppointments.map(a => a.id));
+            setSelectedIds(prev => Array.from(new Set([...prev, ...pageIds])));
         }
-    }, [selectedIds.length, filteredAppointments]);
+    }, [allOnPageSelected, pageIds]);
 
     const handleEdit = React.useCallback((apt: Appointment) => {
         navigate('/agendamentos/novo', { state: { appointment: apt } });
     }, [navigate]);
 
     const handleMarkOfficial = React.useCallback(async (id: string, currentStatus: string) => {
+        if (completingIds.includes(id)) return;
         const apt = appointments.find(a => a.id === id);
         const isSus = apt?.is_sus || apt?.patients?.is_sus;
         const newStatus = currentStatus === 'official' ? (isSus ? 'waiting_sus' : 'scheduled') : 'official';
+
+        // Inicia micro-animação suave do card sendo agendado
+        setCompletingIds(prev => [...prev, id]);
+
         try {
-            const { error } = await supabase.from('appointments').update({
-                status: newStatus
-            }).eq('id', id);
+            const [{ error }] = await Promise.all([
+                supabase.from('appointments').update({ status: newStatus }).eq('id', id),
+                new Promise(resolve => setTimeout(resolve, 380))
+            ]);
             if (error) throw error;
 
-            // Immediately remove from current tab's view to prevent "stuck" items
-            setAppointments(prev => prev.filter(apt => apt.id !== id));
+            // Remove após a transição suave
+            setAppointments(prev => prev.filter(item => item.id !== id));
+            setSelectedIds(prev => prev.filter(selectedId => selectedId !== id));
 
             // Update global counts locally for immediate feedback
             setGlobalCounts(prev => {
@@ -446,8 +752,6 @@ const AppointmentList: React.FC = () => {
                     newCounts.official += 1;
                 } else {
                     newCounts.official = Math.max(0, prev.official - 1);
-                    // Check if it should go back to SUS or Pending
-                    const apt = appointments.find(a => a.id === id);
                     if (apt?.is_sus || apt?.patients?.is_sus) newCounts.sus += 1;
                     else newCounts.pending += 1;
                 }
@@ -455,22 +759,21 @@ const AppointmentList: React.FC = () => {
             });
 
             // Add notification when returning to pending
-            if (newStatus === 'scheduled') {
-                const apt = appointments.find(a => a.id === id);
-                if (apt) {
-                    await supabase.from('notifications').insert([{
-                        content: `O paciente ${apt.patients.name} voltou para a lista de pendentes.`,
-                        type: 'scheduled',
-                        is_read: false
-                    }]);
-                }
+            if (newStatus === 'scheduled' && apt) {
+                await supabase.from('notifications').insert([{
+                    content: `O paciente ${apt.patients.name} voltou para a lista de pendentes.`,
+                    type: 'scheduled',
+                    is_read: false
+                }]);
             }
 
             addToast(newStatus === 'official' ? 'Agendamento confirmado!' : 'Movido de volta para pendentes.', 'success');
         } catch (err: any) {
             addToast('Erro ao atualizar status.', 'error');
+        } finally {
+            setCompletingIds(prev => prev.filter(itemId => itemId !== id));
         }
-    }, [addToast]);
+    }, [addToast, appointments, activeTab, completingIds]);
 
     const executeDelete = React.useCallback(async (id: string) => {
         try {
@@ -541,37 +844,32 @@ const AppointmentList: React.FC = () => {
         const ws = XLSX.utils.json_to_sheet(data);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, "Agendamentos");
-        XLSX.writeFile(wb, `ClinicaFacil_Agendamentos_${activeTab}.xlsx`);
+        XLSX.writeFile(wb, `TrilhaCare_Agendamentos_${activeTab}.xlsx`);
         addToast('Arquivo Excel gerado com sucesso!', 'success');
     };
 
-    const exportToPDF = () => {
+    const exportToPDF = async () => {
         if (filteredAppointments.length === 0) {
             addToast('Não há dados para exportar.', 'warning');
             return;
         }
 
         try {
+            await ensurePdfAssets();
             const doc = new jsPDF();
-            const pageWidth = doc.internal.pageSize.width || 210;
 
-            // Unified Header: Logo (Left) + Title (Right, Green)
-            const logoUrl = '/logo_uam.png';
-            const logoWidth = 45;
-            const logoHeight = 14;
-            doc.addImage(logoUrl, 'PNG', 14, 10, logoWidth, logoHeight);
+            const statusLabel = activeTab === 'pending'
+                ? 'PENDENTES'
+                : activeTab === 'sus'
+                    ? 'FILA SUS'
+                    : activeTab === 'official'
+                        ? 'AGENDADOS'
+                        : 'LIXEIRA';
 
-            doc.setFontSize(14);
-            doc.setTextColor(15, 118, 110); // Emerald-700
-            doc.setFont('helvetica', 'bold');
-            doc.text('RELATÓRIO DE AGENDAMENTOS', pageWidth - 14, 20, { align: 'right' });
-
-            const statusLabel = activeTab === 'pending' ? 'PENDENTES' : 'AGENDADOS';
-            const infoText = `STATUS: ${statusLabel}  |  GERADO EM: ${new Date().toLocaleString('pt-BR')}`;
-            doc.setFontSize(9);
-            doc.setTextColor(100, 116, 139);
-            doc.setFont('helvetica', 'normal');
-            doc.text(infoText, pageWidth - 14, 26, { align: 'right' });
+            const startY = drawTrilhaCarePdfHeader(doc, {
+                title: 'Relatório de Agendamentos',
+                subtitle: `STATUS: ${statusLabel}  |  ${filteredAppointments.length} REGISTRO(S)`
+            });
 
             const tableColumn = ["Data", "Paciente", "Médico", "Especialidade", "Tipo", "Pagamento"];
             const tableRows = filteredAppointments.map(apt => [
@@ -586,17 +884,26 @@ const AppointmentList: React.FC = () => {
             autoTable(doc, {
                 head: [tableColumn],
                 body: tableRows,
-                startY: 34,
+                startY: startY + 2,
                 theme: 'grid',
                 headStyles: {
-                    fillColor: [30, 41, 49],
+                    fillColor: TRILHACARE_PDF_COLORS.tableHeadFill,
                     textColor: [255, 255, 255],
-                    fontSize: 10,
+                    fontSize: 9.5,
                     fontStyle: 'bold',
                     halign: 'center'
                 },
-                styles: { fontSize: 9, cellPadding: 6, valign: 'middle' },
+                alternateRowStyles: { fillColor: TRILHACARE_PDF_COLORS.alternateRow },
+                styles: {
+                    fontSize: 8.5,
+                    cellPadding: 5,
+                    valign: 'middle',
+                    lineColor: TRILHACARE_PDF_COLORS.border
+                },
+                margin: { bottom: 18 }
             });
+
+            drawTrilhaCarePdfFooters(doc);
 
             // Open in new tab for printing instead of downloading
             const blob = doc.output('blob');
@@ -615,10 +922,13 @@ const AppointmentList: React.FC = () => {
 
         const channel = supabase
             .channel('appointments-changes')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, fetchData)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'appointments' }, () => {
+                fetchData();
+                fetchGlobalCounts();
+            })
             .subscribe();
         return () => { supabase.removeChannel(channel); };
-    }, [fetchData]);
+    }, [fetchData, fetchGlobalCounts]);
 
     useEffect(() => {
         const timer = setTimeout(() => {
@@ -646,6 +956,11 @@ const AppointmentList: React.FC = () => {
 
             // Construct prefilled data
             const prefilledData: any = {};
+            if (location.state.prefilledPatient) {
+                const p = location.state.prefilledPatient;
+                prefilledData.patient_id = p.id;
+                prefilledData.patients = p;
+            }
             if (location.state.prefilledDoctor || location.state.selectedDoctorId) {
                 prefilledData.doctor_id = location.state.prefilledDoctor || location.state.selectedDoctorId;
                 if (location.state.prefilledDoctorName) {
@@ -695,43 +1010,63 @@ const AppointmentList: React.FC = () => {
 
     return (
         <div className="w-full pb-8">
-            {/* Header */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
-                <div className="flex-1">
-                    <h1 className="text-2xl font-black text-slate-900 tracking-tight">Banco de Dados de Agendamentos</h1>
-                    <p className="text-slate-500 text-sm font-medium">Controle de solicitações e conversão para agendados</p>
+            {/* Header Liquid Glass */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-5 mb-5 glass-panel p-5 rounded-3xl relative overflow-hidden">
+                <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-gradient-to-br from-teal-400/15 to-indigo-400/15 blur-2xl pointer-events-none" />
+                <div className="flex-1 relative z-10">
+                    <div className="flex flex-wrap items-center gap-2.5 mb-1">
+                        <h1 className="text-xl md:text-2xl font-extrabold text-slate-900 tracking-tight">
+                            {activeTab === 'pending' && 'Solicitações Pendentes'}
+                            {activeTab === 'sus' && 'Fila de Espera SUS'}
+                            {activeTab === 'official' && 'Agendados & Confirmados'}
+                        </h1>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[9.5px] font-bold uppercase tracking-wider border backdrop-blur-sm ${
+                            activeTab === 'pending' ? 'bg-amber-100/80 text-amber-800 border-amber-200/80' :
+                            activeTab === 'sus' ? 'bg-blue-100/80 text-blue-800 border-blue-200/80' :
+                            'bg-emerald-100/80 text-emerald-800 border-emerald-200/80'
+                        }`}>
+                            {activeTab === 'pending' && 'Pendentes'}
+                            {activeTab === 'sus' && 'Aguardando SUS'}
+                            {activeTab === 'official' && 'Agendados'}
+                        </span>
+                    </div>
+                    <p className="text-slate-500 text-xs md:text-sm font-medium">
+                        {activeTab === 'pending' && 'Controle de retornos e solicitações pendentes de agendamento na fila de espera geral'}
+                        {activeTab === 'sus' && 'Pacientes aguardando encaminhamento ou vaga no Sistema Único de Saúde (SUS)'}
+                        {activeTab === 'official' && 'Histórico e gestão de agendamentos confirmados e convertidos'}
+                    </p>
                 </div>
 
-                <div className="flex bg-slate-100 p-1 rounded-xl shrink-0">
+                <div className="flex flex-wrap sm:flex-nowrap glass-pill p-1.5 rounded-2xl shrink-0 relative z-10 gap-1.5">
                     <button
-                        onClick={() => setActiveTab('pending')}
-                        className={`flex-1 sm:flex-none px-6 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 ${activeTab === 'pending' ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-700'}`}
+                        onClick={() => { setActiveTab('pending'); setSelectedIds([]); }}
+                        className={`flex-1 sm:flex-none whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer lumen-tab-btn ${activeTab === 'pending' ? 'lumen-tab-btn-active text-slate-900' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}
                     >
                         Pendentes
                         {globalCounts.pending > 0 && (
-                            <span className="bg-rose-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
+                            <span className="lumen-pending-count bg-amber-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
                                 {globalCounts.pending}
                             </span>
                         )}
                     </button>
                     <button
-                        onClick={() => setActiveTab('sus')}
-                        className={`flex-1 sm:flex-none px-6 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 ${activeTab === 'sus' ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-700'}`}
+                        onClick={() => { setActiveTab('sus'); setSelectedIds([]); }}
+                        className={`flex-1 sm:flex-none whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer lumen-tab-btn ${activeTab === 'sus' ? 'lumen-tab-btn-active text-slate-900' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}
                     >
                         Fila SUS
                         {globalCounts.sus > 0 && (
-                            <span className="bg-blue-600 text-white text-[10px] px-1.5 py-0.5 rounded-full">
+                            <span className="lumen-sus-count bg-blue-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
                                 {globalCounts.sus}
                             </span>
                         )}
                     </button>
                     <button
-                        onClick={() => setActiveTab('official')}
-                        className={`flex-1 sm:flex-none px-6 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 ${activeTab === 'official' ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200' : 'text-slate-500 hover:text-slate-700'}`}
+                        onClick={() => { setActiveTab('official'); setSelectedIds([]); }}
+                        className={`flex-1 sm:flex-none whitespace-nowrap px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer lumen-tab-btn ${activeTab === 'official' ? 'lumen-tab-btn-active text-slate-900' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}
                     >
                         Agendados
                         {globalCounts.official > 0 && (
-                            <span className={`bg-indigo-500 text-white text-[10px] px-1.5 py-0.5 rounded-full ${appointments.some(a => a.status === 'official' && !seenIds.official.includes(a.id)) ? 'animate-pulse' : ''}`}>
+                            <span className={`lumen-official-count bg-emerald-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full ${appointments.some(a => a.status === 'official' && !seenIds.official.includes(a.id)) ? 'animate-pulse' : ''}`}>
                                 {globalCounts.official}
                             </span>
                         )}
@@ -739,56 +1074,68 @@ const AppointmentList: React.FC = () => {
                 </div>
             </div>
 
-            {/* Export Actions Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-                <div className="flex items-center gap-2">
+            {/* Export & Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-4">
+                <div className="flex flex-wrap items-center gap-2">
                     <button
                         onClick={exportToExcel}
-                        className="bg-emerald-50 text-emerald-700 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-emerald-100 hover:bg-emerald-100 transition-all flex items-center gap-2 shadow-sm"
+                        className="bg-emerald-50/85 text-emerald-700 px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider border border-emerald-200/70 hover:bg-emerald-100/90 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
                     >
+                        <FileSpreadsheet size={14} />
                         Excel
                     </button>
                     <button
                         onClick={exportToPDF}
-                        className="bg-rose-50 text-rose-700 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-rose-100 hover:bg-rose-100 transition-all flex items-center gap-2 shadow-sm"
+                        className="bg-rose-50/85 text-rose-700 px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider border border-rose-200/70 hover:bg-rose-100/90 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
                     >
+                        <FileText size={14} />
                         PDF
                     </button>
 
-                    <div className="h-8 w-px bg-slate-200 mx-2 hidden sm:block" />
+                    <div className="h-6 w-px bg-slate-300/60 mx-0.5 hidden sm:block" />
 
                     <button
                         onClick={() => setIsRecycleBinOpen(true)}
-                        className="bg-slate-50 text-slate-500 hover:text-rose-600 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-slate-100 hover:bg-rose-50 hover:border-rose-100 transition-all flex items-center gap-2 shadow-sm"
+                        className="bg-white/75 text-slate-500 hover:text-slate-800 px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider border border-slate-200/80 hover:bg-slate-200/75 hover:border-slate-300 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
                         title="Lixeira de Agendamentos"
                     >
-                        <Trash2 size={14} />
+                        <Trash2 size={13} />
                         Lixeira
                     </button>
 
-                    <div className="h-8 w-px bg-slate-200 mx-2 hidden sm:block" />
-
                     <button
                         onClick={() => setFilters(prev => ({ ...prev, onlyUrgent: !prev.onlyUrgent }))}
-                        className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center gap-2 shadow-sm border ${filters.onlyUrgent
-                            ? 'bg-rose-600 text-white border-rose-600'
-                            : 'bg-white text-slate-400 border-slate-200 hover:border-rose-400 hover:text-rose-600'
+                        className={`px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-2xs border cursor-pointer whitespace-nowrap ${filters.onlyUrgent
+                            ? 'bg-gradient-to-r from-rose-600 to-rose-500 text-white border-rose-500 shadow-rose-500/20'
+                            : 'bg-white/75 text-slate-500 border-slate-200/80 hover:bg-rose-50/90 hover:text-rose-600 hover:border-rose-300'
                             }`}
                     >
-                        <CircleAlert size={14} />
+                        <CircleAlert size={13} />
                         Urgências
+                    </button>
+
+                    <button
+                        onClick={() => setFilters(prev => ({ ...prev, hideInternal: !prev.hideInternal }))}
+                        className={`px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-2xs border cursor-pointer whitespace-nowrap ${filters.hideInternal
+                            ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white border-amber-400 shadow-amber-500/20'
+                            : 'bg-white/75 text-slate-500 border-slate-200/80 hover:bg-amber-50/90 hover:text-amber-700 hover:border-amber-300'
+                            }`}
+                        title={filters.hideInternal ? "Mostrar Pacientes Internos" : "Ocultar Pacientes Internos"}
+                    >
+                        {filters.hideInternal ? <EyeOff size={13} /> : <Eye size={13} />}
+                        Internos
                     </button>
                 </div>
 
-                <div className="flex items-center gap-4">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
                     <button
                         onClick={handleOpenNew}
-                        className="flex items-center gap-2 bg-indigo-600 text-white px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest shadow-lg shadow-indigo-200 hover:bg-indigo-500 transition-all active:scale-95"
+                        className="flex items-center gap-1.5 bg-gradient-to-r from-indigo-600 to-blue-600 text-white px-3.5 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider shadow-md shadow-indigo-500/25 hover:from-indigo-500 hover:to-blue-500 transition-all active:scale-95 cursor-pointer border border-white/20 whitespace-nowrap"
                     >
-                        <Plus size={16} />
+                        <Plus size={15} />
                         Novo
                     </button>
-                    <div className="bg-slate-50 p-1 rounded-xl flex items-center border border-slate-100 hidden md:flex">
+                    <div className="glass-pill p-1 rounded-xl flex flex-wrap items-center gap-0.5">
                         {[
                             { id: 'oldest', label: 'Data: Antiga' },
                             { id: 'newest', label: 'Data: Recente' },
@@ -798,24 +1145,26 @@ const AppointmentList: React.FC = () => {
                             <button
                                 key={opt.id}
                                 onClick={() => setSortOrder(opt.id as any)}
-                                className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all ${sortOrder === opt.id
-                                    ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-slate-100'
-                                    : 'text-slate-400 hover:text-slate-600'
+                                className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${sortOrder === opt.id
+                                    ? 'bg-white text-indigo-600 shadow-xs ring-1 ring-slate-200/70'
+                                    : 'text-slate-500 hover:text-slate-800'
                                     }`}
                             >
                                 {opt.label}
                             </button>
                         ))}
                     </div>
-                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.2em]">Exibindo {filteredAppointments.length} registros</p>
+                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.12em] bg-white/60 px-2.5 py-1.5 rounded-lg border border-white/80 whitespace-nowrap">
+                        Exibindo {paginatedAppointments.length} de {filteredAppointments.length} registros
+                    </p>
                 </div>
             </div>
 
-            {/* Filters Bar */}
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm mb-6">
-                <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-2 text-slate-700 font-bold text-xs uppercase tracking-widest leading-none">
-                        <Filter size={14} className="text-slate-400" />
+            {/* Filters Bar Liquid Glass (unificado, sem caixa dentro de caixa) */}
+            <div className="glass-panel p-4 md:p-5 rounded-3xl mb-5 relative z-20">
+                <div className="flex items-center justify-between mb-3.5">
+                    <div className="flex items-center gap-2 text-slate-700 font-bold text-[11px] uppercase tracking-widest leading-none">
+                        <SlidersHorizontal size={13} className="text-teal-600" />
                         Refinar Busca
                         {(activeFiltersCount > 0 || filters.month !== '') && (
                             <span className="bg-teal-500 text-white px-1.5 py-0.5 rounded-md text-[10px] animate-in zoom-in">
@@ -829,16 +1178,14 @@ const AppointmentList: React.FC = () => {
                     {(activeFiltersCount > 0 || filters.month !== '') && (
                         <button
                             onClick={clearFilters}
-                            className="text-[10px] font-black text-rose-600 hover:text-rose-700 uppercase tracking-widest flex items-center gap-1 transition-colors"
+                            className="text-[10px] font-bold text-rose-600 hover:text-rose-700 uppercase tracking-wider flex items-center gap-1 transition-colors cursor-pointer"
                         >
                             <X size={12} />
                             Limpar Filtros
                         </button>
                     )}
                 </div>
-                {/* Filter Bar */}
-                <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 mb-6">
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                         {/* Row 1 */}
                         <div className="md:col-span-6">
                             <div className="relative">
@@ -947,8 +1294,8 @@ const AppointmentList: React.FC = () => {
                                 </div>
 
                                 {isSpecDropdownOpen && (
-                                    <div className="absolute z-[110] left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto overflow-x-hidden animate-in fade-in zoom-in-95 duration-200">
-                                        <div className="p-1">
+                                    <div className="absolute z-[110] left-0 right-0 mt-1 glass-dropdown lumen-modal-enter rounded-xl max-h-60 overflow-y-auto overflow-x-hidden">
+                                        <div className="p-1.5 space-y-0.5">
                                             <button
                                                 tabIndex={-1}
                                                 onClick={() => {
@@ -956,7 +1303,7 @@ const AppointmentList: React.FC = () => {
                                                     setSpecialtySearch('');
                                                     setIsSpecDropdownOpen(false);
                                                 }}
-                                                className={`w-full text-left px-4 py-2 text-xs font-bold text-slate-500 hover:bg-slate-50 rounded-lg transition-colors uppercase tracking-widest ${activeSpecIndex === -1 ? 'bg-slate-50 ring-1 ring-slate-200' : ''}`}
+                                                className={`lumen-dropdown-item w-full text-left px-3.5 py-2 text-xs font-bold text-slate-600 rounded-lg uppercase tracking-widest cursor-pointer ${activeSpecIndex === -1 ? 'lumen-dropdown-item-active' : ''}`}
                                             >
                                                 Todas Especialidades
                                             </button>
@@ -970,7 +1317,7 @@ const AppointmentList: React.FC = () => {
                                                         setSpecialtySearch(spec.name);
                                                         setIsSpecDropdownOpen(false);
                                                     }}
-                                                    className={`w-full text-left px-4 py-2.5 text-sm rounded-lg transition-colors flex items-center justify-between ${filters.specialty === spec.id ? 'bg-indigo-50 text-indigo-700 font-bold' : (index === activeSpecIndex ? 'bg-slate-100 text-slate-900 font-medium ring-1 ring-slate-200' : 'text-slate-700 hover:bg-slate-50')}`}
+                                                    className={`lumen-dropdown-item w-full text-left px-3.5 py-2.5 text-sm rounded-lg flex items-center justify-between cursor-pointer ${filters.specialty === spec.id || index === activeSpecIndex ? 'lumen-dropdown-item-active' : 'text-slate-800'}`}
                                                 >
                                                     {spec.name}
                                                 </button>
@@ -1057,8 +1404,8 @@ const AppointmentList: React.FC = () => {
                                 </div>
 
                                 {isDocDropdownOpen && (
-                                    <div className="absolute z-[110] left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto overflow-x-hidden animate-in fade-in zoom-in-95 duration-200">
-                                        <div className="p-1">
+                                    <div className="absolute z-[110] left-0 right-0 mt-1 glass-dropdown lumen-modal-enter rounded-xl max-h-60 overflow-y-auto overflow-x-hidden">
+                                        <div className="p-1.5 space-y-0.5">
                                             <button
                                                 tabIndex={-1}
                                                 onClick={() => {
@@ -1066,7 +1413,7 @@ const AppointmentList: React.FC = () => {
                                                     setDoctorSearch('');
                                                     setIsDocDropdownOpen(false);
                                                 }}
-                                                className={`w-full text-left px-4 py-2 text-xs font-bold text-slate-500 hover:bg-slate-50 rounded-lg transition-colors uppercase tracking-widest ${activeDocIndex === -1 ? 'bg-slate-50 ring-1 ring-slate-200' : ''}`}
+                                                className={`lumen-dropdown-item w-full text-left px-3.5 py-2 text-xs font-bold text-slate-600 rounded-lg uppercase tracking-widest cursor-pointer ${activeDocIndex === -1 ? 'lumen-dropdown-item-active' : ''}`}
                                             >
                                                 Todos os Médicos
                                             </button>
@@ -1077,7 +1424,7 @@ const AppointmentList: React.FC = () => {
                                                     setDoctorSearch('Sem Médico Definido');
                                                     setIsDocDropdownOpen(false);
                                                 }}
-                                                className={`w-full text-left px-4 py-2 text-xs font-bold text-rose-500 hover:bg-rose-50 rounded-lg transition-colors uppercase tracking-widest ${activeDocIndex === -2 ? 'bg-rose-50 ring-1 ring-rose-200 font-black' : ''}`}
+                                                className={`lumen-dropdown-item w-full text-left px-3.5 py-2 text-xs font-bold text-rose-500 rounded-lg uppercase tracking-widest cursor-pointer ${activeDocIndex === -2 ? 'lumen-dropdown-item-active' : ''}`}
                                             >
                                                 Sem Médico Definido (Qualquer Um)
                                             </button>
@@ -1091,7 +1438,7 @@ const AppointmentList: React.FC = () => {
                                                         setDoctorSearch(doc.name);
                                                         setIsDocDropdownOpen(false);
                                                     }}
-                                                    className={`w-full text-left px-4 py-2.5 text-sm rounded-lg transition-colors flex items-center justify-between ${filters.doctor === doc.id ? 'bg-indigo-50 text-indigo-700 font-bold' : (index === activeDocIndex ? 'bg-slate-100 text-slate-900 font-medium ring-1 ring-slate-200' : 'text-slate-700 hover:bg-slate-50')}`}
+                                                    className={`lumen-dropdown-item w-full text-left px-3.5 py-2.5 text-sm rounded-lg flex items-center justify-between cursor-pointer ${filters.doctor === doc.id || index === activeDocIndex ? 'lumen-dropdown-item-active' : 'text-slate-800'}`}
                                                 >
                                                     {doc.name}
                                                 </button>
@@ -1106,66 +1453,72 @@ const AppointmentList: React.FC = () => {
                     </div>
                 </div>
 
-                {/* List Header with Select All */}
-                {!loading && filteredAppointments.length > 0 && (
-                    <div className="flex items-center px-4 py-3 mb-2 bg-slate-50 rounded-xl border border-slate-100">
+                {/* List Header with Select All (Página atual - 15 por página) */}
+                {!loading && paginatedAppointments.length > 0 && (
+                    <div className="flex items-center justify-between px-4 py-2.5 mb-3 glass-panel rounded-2xl">
                         <button
                             onClick={toggleSelectAll}
-                            className="flex items-center gap-3 text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] hover:text-slate-800 transition-colors"
+                            className="flex items-center gap-2.5 text-[10px] font-bold text-slate-600 uppercase tracking-[0.14em] hover:text-teal-700 transition-colors cursor-pointer"
                         >
-                            {selectedIds.length === filteredAppointments.length ? <SquareCheck size={18} className="text-teal-600" /> : <Square size={18} />}
-                            Selecionar Todos ({selectedIds.length} / {filteredAppointments.length})
+                            {allOnPageSelected ? <CheckSquare size={16} className="text-teal-600" /> : <Square size={16} className="text-slate-400" />}
+                            Selecionar todos da página ({selectedOnPageCount} / {paginatedAppointments.length})
                         </button>
+                        <span className="text-[10px] font-semibold text-slate-400">
+                            Página {currentPage} de {Math.max(totalPages, 1)}
+                        </span>
                     </div>
                 )}
 
                 {/* List */}
-                <div className="space-y-4">
+                <div className="space-y-3">
                     {loading ? (
                         <div className="text-center py-20">
                             <div className="inline-block w-8 h-8 border-4 border-teal-500 border-t-transparent rounded-full animate-spin mb-4" />
-                            <p className="text-slate-400 text-xs font-black uppercase tracking-[0.3em]">Sincronizando Banco de Dados...</p>
+                            <p className="text-slate-400 text-xs font-bold uppercase tracking-[0.25em]">Sincronizando Banco de Dados...</p>
                         </div>
                     ) : filteredAppointments.length === 0 ? (
-                        <div className="bg-white rounded-3xl p-20 text-center border border-slate-200 shadow-sm">
-                            <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-slate-50 text-slate-200 mb-6">
-                                <Calendar size={40} />
+                        <div className="glass-panel rounded-3xl p-16 text-center">
+                            <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-slate-100/80 text-slate-300 mb-5">
+                                <Calendar size={34} />
                             </div>
-                            <h3 className="text-xl font-black text-slate-900 mb-2">Nada por aqui!</h3>
-                            <button onClick={clearFilters} className="bg-slate-900 text-white px-8 py-3 rounded-xl font-bold text-sm">Limpar Filtros</button>
+                            <h3 className="text-lg font-extrabold text-slate-900 mb-2">Nada por aqui!</h3>
+                            <button onClick={clearFilters} className="bg-slate-900 text-white px-6 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider hover:bg-slate-800 transition-colors cursor-pointer">Limpar Filtros</button>
                         </div>
                     ) : (
                         paginatedAppointments.map((apt) => (
-                            <AppointmentItem
-                                key={apt.id}
-                                apt={apt}
-                                isSelected={selectedIds.includes(apt.id)}
-                                onToggle={toggleSelect}
-                                onEdit={(a) => {
-                                    setModalMode('edit');
-                                    setSelectedAppointment(a);
-                                    setIsModalOpen(true);
-                                }}
-                                onDelete={handleDelete}
-                                onMarkOfficial={handleMarkOfficial}
-                                addToast={addToast}
-                                isAdmin={isAdmin}
-                                systemSettings={systemSettings}
-                                activeTab={activeTab}
-                            />
+                                <AppointmentItem
+                                    key={apt.id}
+                                    apt={apt}
+                                    isSelected={selectedIds.includes(apt.id)}
+                                    isCompleting={completingIds.includes(apt.id)}
+                                    isHighlighted={highlightId === apt.id}
+                                    onToggle={toggleSelect}
+                                    onEdit={(a) => {
+                                        setModalMode('edit');
+                                        setSelectedAppointment(a);
+                                        setIsModalOpen(true);
+                                    }}
+                                    onDelete={handleDelete}
+                                    onMarkOfficial={handleMarkOfficial}
+                                    addToast={addToast}
+                                    isAdmin={isAdmin}
+                                    systemSettings={systemSettings}
+                                    activeTab={activeTab}
+                                    queueInfo={getQueuePosition(apt.id, apt.specialty_id, apt.type)}
+                                />
                         ))
                     )}
                 </div>
 
                 {/* Pagination Controls */}
                 {!loading && filteredAppointments.length > ITEMS_PER_PAGE && (
-                    <div className="mt-8 flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-                        <div className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-                            Página {currentPage} de {totalPages}
+                    <div className="mt-6 flex items-center justify-between glass-panel px-5 py-3.5 rounded-2xl">
+                        <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                            Página {currentPage} de {totalPages} • {filteredAppointments.length} no total
                         </div>
                         <div className="flex items-center gap-2">
-                            <button onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))} disabled={currentPage === 1} className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-slate-200 disabled:opacity-50">Anterior</button>
-                            <button onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))} disabled={currentPage === totalPages} className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest bg-slate-900 text-white disabled:opacity-50">Próximo</button>
+                            <button onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))} disabled={currentPage === 1} className="px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider bg-white/80 hover:bg-white border border-slate-200/80 text-slate-600 disabled:opacity-40 cursor-pointer transition-all">Anterior</button>
+                            <button onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))} disabled={currentPage === totalPages} className="px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-40 cursor-pointer transition-all shadow-sm">Próximo</button>
                         </div>
                     </div>
                 )}
@@ -1195,11 +1548,27 @@ const AppointmentList: React.FC = () => {
                     appointmentId={selectedAppointment?.id}
                     initialType={initialType || selectedAppointment?.type}
                     initialData={selectedAppointment}
-                    onSuccess={(highlightId?: string, highlightDate?: string) => {
+                    onSuccess={async (returnedId?: string, returnedDate?: string, returnedStatus?: string) => {
                         setIsModalOpen(false);
-                        fetchData();
-                        if (returnTo && highlightId) {
-                            navigate(returnTo, { state: { highlightId, highlightDate } });
+                        
+                        let targetTab = activeTab;
+                        if (returnedStatus) {
+                            targetTab = returnedStatus === 'official' ? 'official' : (returnedStatus === 'waiting_sus' ? 'sus' : 'pending');
+                            if (activeTab !== targetTab) {
+                                setActiveTab(targetTab);
+                                // await a small tick for the state to flush so that fetchData fetches the right tab
+                                await new Promise(r => setTimeout(r, 50));
+                            }
+                        }
+
+                        // We await fetchData so that the appointment is loaded locally
+                        await fetchData();
+
+                        if (returnTo && returnedId) {
+                            navigate(returnTo, { state: { highlightId: returnedId, highlightDate: returnedDate } });
+                        } else if (returnedId) {
+                            setHighlightId(returnedId);
+                            setTimeout(() => setHighlightId(null), 7000);
                         }
                     }}
                 />
@@ -1218,7 +1587,6 @@ const AppointmentList: React.FC = () => {
                     message={confirmModal.message}
                     type={confirmModal.type}
                 />
-            </div>
         </div>
     );
 };
@@ -1227,6 +1595,8 @@ const AppointmentList: React.FC = () => {
 const AppointmentItem = React.memo<{
     apt: Appointment;
     isSelected: boolean;
+    isCompleting?: boolean;
+    isHighlighted: boolean;
     onToggle: (id: string) => void;
     onEdit: (apt: Appointment) => void;
     onDelete: (id: string) => void;
@@ -1235,12 +1605,16 @@ const AppointmentItem = React.memo<{
     isAdmin: boolean;
     systemSettings: Record<string, string>;
     activeTab: string;
-}>(({ apt, isSelected, onToggle, onEdit, onDelete, onMarkOfficial, addToast, isAdmin, systemSettings, activeTab }) => {
+    queueInfo?: { pos: number; total: number } | null;
+}>(({ apt, isSelected, isCompleting = false, isHighlighted, onToggle, onEdit, onDelete, onMarkOfficial, addToast, isAdmin, systemSettings, activeTab, queueInfo }) => {
     
     const handleWhatsApp = (e: React.MouseEvent) => {
         e.stopPropagation();
-        const phone = apt.patients?.phone;
-        if (!phone) return;
+        const rawPhone = apt.patients?.phone;
+        if (!rawPhone) return;
+
+        // Ensure we only use the first number if multiple are present
+        const phone = rawPhone.split('/')[0].trim();
 
         // Only use template for 'pending' or 'sus' tabs (Waitlist/Queue)
         if (activeTab === 'pending' || activeTab === 'sus') {
@@ -1263,145 +1637,218 @@ const AppointmentItem = React.memo<{
             openWhatsApp(phone);
         }
     };
+
+    const showChecked = apt.status === 'official' || isCompleting;
+
     return (
         <div
+            id={`apt-${apt.id}`}
             onClick={() => onToggle(apt.id)}
-            className={`group flex flex-col md:flex-row md:items-center justify-between p-4 md:p-5 rounded-2xl border transition-all cursor-pointer ${isSelected
-                ? 'border-teal-500 bg-teal-50/20 shadow-lg ring-1 ring-teal-500/20 translate-x-1'
-                : apt.status === 'absent_justified' ? 'border-amber-200 bg-amber-50/50 shadow-sm' :
-                    apt.status === 'absent' ? 'border-rose-200 bg-rose-50/50 shadow-sm' :
-                        'border-slate-100 bg-white shadow-sm hover:shadow-md hover:border-slate-200'
-                } ${apt.status === 'urgent' ? 'border-l-4 border-l-rose-500' : ''}`}
+            onMouseMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+                e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+            }}
+            className={`glass-spotlight group flex flex-col md:flex-row md:items-center justify-between p-4 md:px-5 md:py-4 rounded-2xl cursor-pointer relative overflow-hidden ${
+                isCompleting
+                ? 'apt-completing border border-emerald-400 bg-emerald-50/90'
+                : isHighlighted
+                ? 'glass-card lumen-card-highlighted scale-[1.008] animate-in slide-in-from-top-2 duration-500'
+                : isSelected
+                ? 'glass-card border-teal-400 bg-teal-50/45 ring-1 ring-teal-500/30 translate-x-0.5'
+                : apt.status === 'absent_justified'
+                ? 'glass-card glass-card-hover border-amber-200/80 bg-amber-50/50'
+                : apt.status === 'absent'
+                ? 'glass-card glass-card-hover border-rose-200/80 bg-rose-50/50'
+                : 'glass-card glass-card-hover'
+            } ${apt.status === 'urgent' ? 'lumen-urgent-card' : ''}`}
         >
-            <div className="flex items-start gap-4">
-                <div className="mt-3 shrink-0" onClick={e => { e.stopPropagation(); onMarkOfficial(apt.id, apt.status); }} title={apt.status === 'official' ? 'Marcar como Pendente' : 'Marcar como Agendado no Oficial'}>
-                    <div className={`w-6 h-6 rounded-lg flex items-center justify-center transition-all ${apt.status === 'official' ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-300 border-2 border-slate-200 group-hover:border-teal-400 group-hover:bg-teal-50'}`}>
-                        {apt.status === 'official' && <SquareCheck size={16} />}
+            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                {/* Checkbox de Agendamento com micro-animação */}
+                <div
+                    className="mt-1 shrink-0"
+                    onClick={e => { e.stopPropagation(); onMarkOfficial(apt.id, apt.status); }}
+                    title={apt.status === 'official' ? 'Marcar como Pendente' : 'Marcar como Agendado'}
+                >
+                    <div className={`w-6 h-6 rounded-lg flex items-center justify-center transition-all duration-200 ${
+                        showChecked
+                            ? 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white shadow-md shadow-teal-500/30 scale-105'
+                            : 'bg-white/90 text-slate-300 border-2 border-slate-200/90 group-hover:border-teal-400 group-hover:bg-teal-50/80 group-hover:scale-105'
+                    }`}>
+                        <Check size={14} strokeWidth={3} className={`transition-all duration-200 ${showChecked ? 'opacity-100 scale-100' : 'opacity-0 scale-50 group-hover:opacity-40 group-hover:text-teal-500'}`} />
                     </div>
                 </div>
 
                 <div className="flex-1 min-w-0">
-                    <div className="flex items-center flex-wrap gap-2 mb-2">
-                        <div className="flex items-center gap-2 group/name">
-                            <h3 className="font-black text-slate-900 text-lg leading-tight tracking-tight">{apt.patients?.name || `Paciente sem nome (ID: ${apt.id.slice(0, 8)})`}</h3>
+                    {/* Linha 1: Nome em destaque + Tags secundárias bem discretas */}
+                    <div className="flex items-center flex-wrap gap-1.5 mb-1.5">
+                        <div className="flex items-center gap-1.5 mr-1 group/name">
+                            <h3 className="font-extrabold text-slate-900 text-[15.5px] leading-tight tracking-tight">
+                                {apt.patients?.name || `Paciente sem nome (ID: ${apt.id.slice(0, 8)})`}
+                            </h3>
                             <button
                                 onClick={(e) => { e.stopPropagation(); copyToClipboard(apt.patients?.name || '', 'Nome', addToast); }}
-                                className="opacity-0 group-hover/name:opacity-100 p-1 hover:bg-slate-100 rounded-md transition-all text-slate-400 hover:text-indigo-600"
+                                className="p-1 hover:bg-white/80 rounded-md transition-all text-slate-400 hover:text-indigo-600"
                                 title="Copiar Nome"
                             >
-                                <Copy size={12} />
+                                <Copy size={11} />
                             </button>
                         </div>
+                        {isHighlighted && (
+                            <span className="flex items-center gap-1 bg-emerald-500 text-white px-2 py-0.5 rounded-full text-[8.5px] font-black uppercase tracking-wider shadow-[0_0_12px_rgba(16,185,129,0.5)] animate-pulse">
+                                Agendado Agora
+                            </span>
+                        )}
                         {apt.patients?.condition === 'priority' && (
-                            <span className="flex items-center gap-1 bg-amber-100 text-amber-700 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border border-amber-200">
-                                <Star size={9} fill="currentColor" />
+                            <span className="flex items-center gap-1 bg-amber-100/75 text-amber-700 px-1.5 py-0.5 rounded text-[8px] font-semibold uppercase tracking-wider border border-amber-200/70">
+                                <Star size={7.5} fill="currentColor" />
                                 Prioridade
                             </span>
                         )}
                         {apt.is_internal_referral && (
-                            <span className="flex items-center gap-1 bg-rose-50 text-rose-700 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border border-rose-200 shadow-sm animate-pulse">
-                                <Star size={9} fill="currentColor" />
-                                Médicos Interno
+                            <span className="lumen-internal-badge flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-semibold uppercase tracking-wider">
+                                <Star size={7.5} fill="currentColor" />
+                                Médico Interno
                             </span>
                         )}
                         {apt.patients?.condition === 'dpoc' && (
-                            <span className="flex items-center gap-1 bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border border-indigo-200">
-                                <Activity size={9} />
+                            <span className="flex items-center gap-1 bg-indigo-100/75 text-indigo-700 px-1.5 py-0.5 rounded text-[8px] font-semibold uppercase tracking-wider border border-indigo-200/70">
+                                <Activity size={7.5} />
                                 DPOC
                             </span>
                         )}
+                        {queueInfo && (
+                            <span className="flex items-center gap-1 bg-sky-50/85 text-sky-700 px-1.5 py-0.5 rounded text-[8px] font-semibold uppercase tracking-wider border border-sky-200/50" title={`Posição ${queueInfo.pos} de ${queueInfo.total} na fila para esta especialidade`}>
+                                <Users size={7.5} />
+                                Posição {queueInfo.pos}/{queueInfo.total}
+                            </span>
+                        )}
                         {(apt.treatment_plans?.is_sus || apt.patients?.is_sus) && (
-                            <span className="flex items-center gap-1 bg-teal-100 text-teal-700 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border border-teal-200 shadow-sm">
+                            <span className="flex items-center gap-1 bg-teal-100/75 text-teal-700 px-1.5 py-0.5 rounded text-[8px] font-semibold uppercase tracking-wider border border-teal-200/70">
                                 SUS
                             </span>
                         )}
-                        <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-widest border ${apt.type === 'Avaliação' ? 'bg-amber-100 text-amber-700 border-amber-200' : apt.type === 'Primeira Consulta' ? 'bg-indigo-50 text-indigo-700 border-indigo-100' : 'bg-emerald-50 text-emerald-700 border-emerald-100'}`}>
+                        <PatientWaitingBadge patientId={apt.patient_id} currentAppointmentId={apt.id} patientName={apt.patients?.name || ''} />
+                        <span className={`px-1.5 py-0.5 rounded text-[8px] font-semibold uppercase tracking-wider border ${apt.type === 'Avaliação' ? 'bg-amber-50/90 text-amber-700 border-amber-200/70' : apt.type === 'Primeira Consulta' ? 'bg-indigo-50/75 text-indigo-700 border-indigo-200/50' : 'bg-emerald-50/75 text-emerald-700 border-emerald-200/50'}`}>
                             {apt.type}
                         </span>
+                        {Boolean(apt.patients?.unexcused_absences && apt.patients.unexcused_absences > 0) && (
+                            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100/75 text-rose-700 text-[8px] font-semibold uppercase tracking-wider border border-rose-200/70" title={`Paciente com ${apt.patients?.unexcused_absences} falta(s) registrada(s)`}>
+                                <AlertCircle size={8.5} className="text-rose-600" />
+                                {apt.patients?.unexcused_absences} Falta{apt.patients?.unexcused_absences && apt.patients.unexcused_absences > 1 ? 's' : ''}
+                            </span>
+                        )}
                         {apt.status === 'urgent' && (
-                            <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-widest animate-pulse shadow-lg shadow-rose-900/20">
-                                <CircleAlert size={10} />
+                            <span className="lumen-urgent-pill flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500 text-white text-[8px] font-semibold uppercase tracking-wider shadow-xs">
+                                <CircleAlert size={8.5} />
                                 Urgente
                             </span>
                         )}
+                        {apt.status === 'try_sooner' && (
+                            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[8px] font-semibold uppercase tracking-wider shadow-xs">
+                                <Clock size={8.5} />
+                                Tentar Antes
+                            </span>
+                        )}
                         {apt.status === 'official' && (
-                            <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black uppercase tracking-widest border border-indigo-500 shadow-sm">
-                                <Check size={10} />
+                            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[8px] font-semibold uppercase tracking-wider shadow-xs">
+                                <Check size={8.5} />
                                 Confirmado
                             </span>
                         )}
                         {apt.status === 'absent' && (
-                            <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-widest border border-rose-500 shadow-sm">
-                                <XCircle size={10} />
+                            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[8px] font-semibold uppercase tracking-wider shadow-xs">
+                                <XCircle size={8.5} />
                                 Falta
                             </span>
                         )}
                         {apt.status === 'absent_justified' && (
-                            <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[9px] font-black uppercase tracking-widest border border-amber-600 shadow-sm">
-                                <AlertCircle size={10} />
+                            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[8px] font-semibold uppercase tracking-wider shadow-xs">
+                                <AlertCircle size={8.5} />
                                 Falta Justificada
                             </span>
                         )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mb-3">
+                    {/* Linha 2: Dados Pessoais mais sutis em tom cinza */}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-2">
+                        {apt.patients?.birth_date && (
+                            <div className="flex items-center gap-1 group/birth">
+                                <span className="text-[8.5px] font-semibold text-slate-400 uppercase tracking-wider">Nasc:</span>
+                                <span className="text-[10.5px] font-medium text-slate-500">{apt.patients.birth_date.split('-').reverse().join('/')}</span>
+                                <button
+                                    onClick={(e) => { e.stopPropagation(); copyToClipboard(apt.patients?.birth_date?.split('-').reverse().join('/') || '', 'Data de Nascimento', addToast); }}
+                                    className="p-0.5 hover:bg-white rounded transition-all text-slate-400 hover:text-indigo-600"
+                                    title="Copiar Data"
+                                >
+                                    <Copy size={10} />
+                                </button>
+                            </div>
+                        )}
                         {apt.patients?.cpf && (
-                            <div className="flex items-center gap-2 group/cpf">
-                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">CPF:</span>
-                                <span className="text-[11px] font-bold text-slate-600">{apt.patients.cpf}</span>
+                            <div className="flex items-center gap-1 group/cpf">
+                                <span className="text-[8.5px] font-semibold text-slate-400 uppercase tracking-wider">CPF:</span>
+                                <span className="text-[10.5px] font-medium text-slate-500">{apt.patients.cpf}</span>
                                 <button
                                     onClick={(e) => { e.stopPropagation(); copyToClipboard(apt.patients?.cpf || '', 'CPF', addToast); }}
-                                    className="opacity-0 group-hover/cpf:opacity-100 p-1 hover:bg-slate-100 rounded-md transition-all text-slate-400 hover:text-indigo-600"
+                                    className="p-0.5 hover:bg-white rounded transition-all text-slate-400 hover:text-indigo-600"
+                                    title="Copiar CPF"
                                 >
-                                    <Copy size={12} />
+                                    <Copy size={10} />
                                 </button>
                             </div>
                         )}
                         {apt.patients?.phone && (
-                            <div className="flex items-center gap-2 group/phone">
-                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">TEL:</span>
-                                <span className="text-[11px] font-bold text-slate-600">{apt.patients.phone}</span>
-                                <div className="flex items-center gap-1 opacity-0 group-hover/phone:opacity-100 transition-all">
+                            <div className="flex items-center gap-1 group/phone">
+                                <span className="text-[8.5px] font-semibold text-slate-400 uppercase tracking-wider">Tel:</span>
+                                <span className="text-[10.5px] font-medium text-slate-500">{apt.patients.phone}</span>
+                                <div className="flex items-center gap-0.5">
                                     <button
                                         onClick={(e) => { e.stopPropagation(); copyToClipboard(apt.patients?.phone || '', 'Telefone', addToast); }}
-                                        className="p-1 hover:bg-slate-100 rounded-md text-slate-400 hover:text-indigo-600"
+                                        className="p-0.5 hover:bg-white rounded text-slate-400 hover:text-indigo-600 transition-all"
                                         title="Copiar Telefone"
                                     >
-                                        <Copy size={12} />
+                                        <Copy size={10} />
                                     </button>
                                     <button
                                         onClick={handleWhatsApp}
-                                        className="p-1 hover:bg-emerald-50 rounded-md text-emerald-500 hover:text-emerald-600"
+                                        className="p-1 hover:bg-emerald-50 rounded-md text-emerald-500 hover:text-emerald-600 transition-all"
                                         title="Abrir WhatsApp"
                                     >
-                                        <MessageCircle size={14} />
+                                        <MessageCircle size={12} />
                                     </button>
                                 </div>
                             </div>
                         )}
                     </div>
 
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-3 text-xs text-slate-600 font-bold">
-                            <div className="flex items-center gap-1.5 bg-slate-100 px-2 py-1 rounded-md text-slate-500">
-                                <Stethoscope size={12} />
+                    {/* Linha 3: Profissional e Especialidade mais discretos */}
+                    <div className="space-y-1">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                            <div className="flex items-center gap-1 bg-white/65 border border-slate-200/60 px-1.5 py-0.5 rounded text-[9.5px] font-medium text-slate-500">
+                                <Stethoscope size={10} className="text-slate-400" />
                                 {apt.doctors?.name || 'Profissional Geral'}
                             </div>
-                            <span className="text-teal-600 font-black uppercase text-[10px] tracking-widest">{apt.specialty?.name || apt.doctors?.spec?.name}</span>
+                            <span className="text-teal-700 font-semibold uppercase text-[8.5px] tracking-wider bg-teal-50/70 px-1.5 py-0.5 rounded border border-teal-200/50">
+                                {apt.specialty?.name || apt.doctors?.spec?.name}
+                            </span>
                         </div>
 
-                        <div className="flex items-center gap-4 text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                            <span className="flex items-center gap-1.5">
-                                <User size={12} className="text-slate-300" />
-                                Cadastrado por: <span className="text-slate-800">{apt.creator?.full_name?.split(' ')[0] || apt.creator?.email?.split('@')[0] || 'Sistema'}</span>
-                            </span>
-                            <span className="flex items-center gap-1.5">
-                                <Clock size={12} className="text-slate-300" />
-                                {format(parseISO(apt.created_at), 'dd/MM/yyyy')}
-                            </span>
-                        </div>
+                        {isSelected && (
+                            <div className="flex items-center gap-4 text-[9px] text-slate-500 font-medium uppercase tracking-wider pt-1 animate-in fade-in duration-200">
+                                <span className="flex items-center gap-1">
+                                    <User size={10} className="text-slate-400" />
+                                    Cadastrado por: <span className="text-slate-700 font-semibold">{apt.creator?.full_name?.split(' ')[0] || apt.creator?.email?.split('@')[0] || 'Sistema'}</span>
+                                </span>
+                                <span className="flex items-center gap-1">
+                                    <Clock size={10} className="text-slate-400" />
+                                    Inserido em: <span className="text-slate-700 font-semibold">{format(parseISO(apt.created_at), 'dd/MM/yyyy')}</span>
+                                </span>
+                            </div>
+                        )}
                     </div>
 
+                    {/* Observações compactas */}
                     {apt.notes && (() => {
                         const hasSeparator = apt.notes.includes('\n\nObservação: ');
                         const parts = apt.notes.split('\n\nObservação: ');
@@ -1409,7 +1856,6 @@ const AppointmentItem = React.memo<{
                         let systemNotes = hasSeparator ? parts[0] : '';
                         let userNotes = hasSeparator ? parts[1] : parts[0];
 
-                        // Se não houver separador, verificamos se a nota parece ser apenas do sistema
                         if (!hasSeparator && (
                             apt.notes.startsWith('Consulta base realizada em:') || 
                             apt.notes.startsWith('[Encaminhamento Automático:') ||
@@ -1421,14 +1867,14 @@ const AppointmentItem = React.memo<{
                         }
 
                         return (
-                            <div className="mt-4 space-y-2">
+                            <div className="mt-2 space-y-1">
                                 {userNotes && (
-                                    <div className="bg-amber-100 border-l-4 border-l-amber-500 p-3 rounded-r-xl shadow-sm animate-in fade-in slide-in-from-left-2 duration-300">
-                                        <div className="flex items-center gap-2 mb-1">
-                                            <Info size={14} className="text-amber-600" />
-                                            <span className="text-[10px] font-black text-amber-600 uppercase tracking-widest">Observação</span>
+                                    <div className="bg-amber-50/85 border border-amber-200/70 border-l-[3px] border-l-amber-500 px-2.5 py-1.5 rounded-r-lg animate-in fade-in slide-in-from-left-2 duration-300">
+                                        <div className="flex items-center gap-1 mb-0.5">
+                                            <Info size={10} className="text-amber-600" />
+                                            <span className="text-[8px] font-bold text-amber-700 uppercase tracking-wider">Observação</span>
                                         </div>
-                                        <p className="text-slate-800 text-[13px] font-bold leading-relaxed whitespace-pre-wrap">
+                                        <p className="text-slate-800 text-[10.5px] font-bold leading-snug whitespace-pre-wrap">
                                             {userNotes}
                                         </p>
                                     </div>
@@ -1436,12 +1882,12 @@ const AppointmentItem = React.memo<{
                                 {systemNotes && (() => {
                                     const isSystemAlert = systemNotes.includes('[SISTEMA]') || systemNotes.includes('Falta registrada manualmente');
                                     return (
-                                        <div className={`p-3 rounded-xl flex items-start gap-3 leading-relaxed ${
+                                        <div className={`px-2 py-1 rounded-lg flex items-start gap-1.5 leading-snug ${
                                             isSystemAlert 
-                                            ? 'bg-rose-50/50 border border-rose-100 text-rose-600 font-bold text-[10px]' 
-                                            : userNotes ? 'text-[10px] text-slate-400 font-medium' : 'text-[11px] text-slate-500 bg-slate-50 border border-slate-100 italic shadow-inner'
+                                            ? 'bg-rose-50/70 border border-rose-200/60 text-rose-600 font-semibold text-[9px]' 
+                                            : userNotes ? 'text-[9px] text-slate-400 font-medium' : 'text-[9.5px] text-slate-500 bg-white/60 border border-slate-200/50 italic'
                                         }`}>
-                                            {!userNotes && <Info size={isSystemAlert ? 12 : 14} className={isSystemAlert ? 'text-rose-500 shrink-0 mt-0.5' : 'text-teal-500 shrink-0 mt-0.5'} />}
+                                            {!userNotes && <Info size={10} className={isSystemAlert ? 'text-rose-500 shrink-0 mt-0.5' : 'text-teal-500 shrink-0 mt-0.5'} />}
                                             <span className="whitespace-pre-wrap">
                                                 {systemNotes
                                                     .replace('[SISTEMA]', '🚩')
@@ -1457,32 +1903,32 @@ const AppointmentItem = React.memo<{
                 </div>
             </div>
 
-            <div className="flex items-center justify-between md:justify-end gap-10 mt-6 md:mt-0 pt-4 md:pt-0 border-t border-slate-50 md:border-none pl-10 md:pl-0">
+            <div className="flex items-center justify-between md:justify-end gap-5 mt-3.5 md:mt-0 pt-3 md:pt-0 border-t border-slate-100/80 md:border-none pl-9 md:pl-4 shrink-0">
                 <div className="md:text-right">
-                    <div className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-1">
+                    <div className="text-[8px] font-bold text-slate-400 uppercase tracking-[0.14em] mb-0.5">
                         {apt.type === 'Primeira Consulta' ? 'Inclusão' : 'Previsão'}
                     </div>
-                    <div className="text-lg font-black text-slate-900 flex items-center gap-2 md:justify-end">
-                        <Calendar size={18} className="text-teal-500" />
+                    <div className="text-[12.5px] font-bold text-slate-700 flex items-center gap-1.5 md:justify-end">
+                        <Calendar size={12} className="text-teal-500" />
                         {format(parseISO(apt.date), 'dd/MM/yyyy')}
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
                     <button
                         onClick={() => onEdit(apt)}
-                        className="p-2.5 text-slate-400 hover:text-teal-600 hover:bg-teal-50 rounded-xl transition-all active:scale-95"
+                        className="p-2 text-slate-400 hover:text-teal-600 hover:bg-teal-50/90 rounded-xl transition-all active:scale-95 cursor-pointer"
                         title="Editar"
                     >
-                        <Pencil size={20} />
+                        <Edit3 size={17} />
                     </button>
                     {isAdmin && (
                         <button
                             onClick={() => onDelete(apt.id)}
-                            className="p-2.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all active:scale-95"
-                            title="Apagar permanentemente"
+                            className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50/90 rounded-xl transition-all active:scale-95 cursor-pointer"
+                            title="Mover para lixeira"
                         >
-                            <Trash2 size={20} />
+                            <Trash2 size={17} />
                         </button>
                     )}
                 </div>

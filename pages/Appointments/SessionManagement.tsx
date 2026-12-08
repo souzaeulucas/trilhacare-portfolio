@@ -34,17 +34,21 @@ import {
     CreditCard,
     Lock as LockIcon,
     Unlock as UnlockIcon,
-    Calendar
+    Calendar,
+    Settings,
+    ShieldCheck
 } from 'lucide-react';
+import Portal from '../../components/Portal';
 import { useToast } from '../../contexts/ToastContext';
 import { useAuth } from '../../contexts/AuthContext';
 import ConfirmModal from '../../components/ConfirmModal';
+import AppointmentModal from '../../components/Modals/AppointmentModal';
+import AgendaConfigModal, { DoctorAgendaConfig } from '../../components/Modals/AgendaConfigModal';
 import { TreatmentPlan, TherapySession, TherapyPayment, Appointment, Medico } from '../../types';
 import { format, parseISO, startOfWeek, addDays, subDays, isSameDay, getDay, startOfMonth, endOfMonth, endOfWeek, isSameMonth, addMonths, subMonths, compareAsc, startOfDay, endOfDay } from 'date-fns';
 import { generateSessionControlPDF } from '../../services/pdf_service';
 import { ptBR } from 'date-fns/locale';
 import FinancialControlModal from '../../components/Modals/FinancialControlModal';
-import AppointmentModal from '../../components/Modals/AppointmentModal';
 import ModernDatePicker from '../../components/ui/ModernDatePicker';
 import PatientUpcomingAppointments from '../../components/PatientUpcomingAppointments';
 
@@ -54,7 +58,14 @@ interface EnhancedPlan extends TreatmentPlan {
 }
 import { generateMonthlyReport, generatePatientMonthlyReport, generateFinancialDetailedReport } from '../../utils/pdfGenerator';
 import SearchableSelect from '../../components/ui/SearchableSelect';
-import { rebalancePayments } from '../../services/paymentService';
+import MultiSearchableSelect from '../../components/ui/MultiSearchableSelect';
+import {
+    rebalancePayments,
+    DEFAULT_SESSION_PRICE,
+    EXEMPTION_REASONS,
+    extractExemptionReason,
+    applyExemptionReasonToNotes
+} from '../../services/paymentService';
 import { normalizeText, includesNormalized } from '../../utils/formatters';
 
 // --- Constants ---
@@ -375,7 +386,7 @@ const SessionManagement: React.FC = () => {
     }, [location.state]);
 
     // --- State: View & Date ---
-    const [view, setView] = useState<'calendar' | 'list' | 'weekly'>('weekly');
+    const [view, setView] = useState<'calendar' | 'list' | 'weekly' | 'grid'>('weekly');
 
     // Initialize date from location state if available (for smart navigation)
     const [currentDate, setCurrentDate] = useState(() => {
@@ -452,31 +463,69 @@ const SessionManagement: React.FC = () => {
     const [searchTerm, setSearchTerm] = useState('');
     // Specialty filter removed from UI but restriction remains in fetchers
     const filterType = 'all'; 
-    const [selectedDoctorId, setSelectedDoctorId] = useState<string>(() => {
+    const [selectedDoctorIds, setSelectedDoctorIds] = useState<string[]>(() => {
         const saved = localStorage.getItem('agenda_doctor_filter');
         const navState = location.state?.selectedDoctorId;
-        return navState || saved || 'all';
+        if (navState) return [navState];
+        if (saved) {
+            try {
+                if (saved.startsWith('[')) {
+                    const parsed = JSON.parse(saved);
+                    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                }
+                return [saved];
+            } catch (e) {
+                return [saved];
+            }
+        }
+        return ['all'];
     });
 
     // Save to localStorage whenever it changes
     useEffect(() => {
-        if (selectedDoctorId) {
-            localStorage.setItem('agenda_doctor_filter', selectedDoctorId);
+        if (selectedDoctorIds && selectedDoctorIds.length > 0) {
+            localStorage.setItem('agenda_doctor_filter', JSON.stringify(selectedDoctorIds));
         }
-    }, [selectedDoctorId]);
+    }, [selectedDoctorIds]);
 
     // Handle navigation state updates
     useEffect(() => {
         if (location.state?.selectedDoctorId !== undefined) {
-            const newState = location.state.selectedDoctorId;
-            if (newState !== selectedDoctorId) {
-                setSelectedDoctorId(newState);
-            }
+            const navVal = location.state.selectedDoctorId;
+            if (navVal) setSelectedDoctorIds([navVal]);
         }
     }, [location.state]);
 
     // --- State: Modals & Selections ---
     const [selectedSlot, setSelectedSlot] = useState<{ plan: EnhancedPlan; date: Date } | null>(null);
+    const [specialtyAbsenceCount, setSpecialtyAbsenceCount] = useState<number>(0);
+
+    useEffect(() => {
+        if (!selectedSlot) {
+            setSpecialtyAbsenceCount(0);
+            return;
+        }
+
+        const fetchAbsenceCount = async () => {
+            try {
+                const { count, error } = await supabase
+                    .from('appointments')
+                    .select('*', { count: 'exact', head: true })
+                    .eq('patient_id', selectedSlot.plan.patient_id)
+                    .eq('specialty_id', selectedSlot.plan.specialty_id)
+                    .eq('status', 'absent')
+                    .is('deleted_at', null);
+
+                if (!error && count !== null) {
+                    setSpecialtyAbsenceCount(count);
+                }
+            } catch (err) {
+                console.error('Error fetching absence count:', err);
+            }
+        };
+
+        fetchAbsenceCount();
+    }, [selectedSlot]);
     const [isRescheduling, setIsRescheduling] = useState(false);
     const [rescheduleDate, setRescheduleDate] = useState('');
     const [rescheduleTime, setRescheduleTime] = useState('');
@@ -485,7 +534,7 @@ const SessionManagement: React.FC = () => {
     const [paymentAmount, setPaymentAmount] = useState('');
     const [sessionPrice, setSessionPrice] = useState('');
     const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credito' | 'debito' | 'dinheiro' | 'cash' | 'card' | 'other'>('pix');
-    const [confirmModal, setConfirmModal] = useState<{ isOpen: boolean; planId: string | null; title?: string; message?: string, action?: 'delete' | 'discharge' | 'reactivate_plan' | 'bulk_exceeded' | 'delete_appointment' | 'cancel_plan_sessions' | 'bulk_cancel', aptId?: string, aptDate?: Date }>({
+    const [confirmModal, setConfirmModal] = useState<{ isOpen: boolean; planId: string | null; title?: string; message?: string, action?: 'delete' | 'discharge' | 'reactivate_plan' | 'bulk_exceeded' | 'delete_appointment' | 'cancel_plan_sessions' | 'bulk_cancel' | 'bulk_delete', aptId?: string, aptDate?: Date }>({
         isOpen: false,
         planId: null,
         action: 'delete'
@@ -526,12 +575,31 @@ const SessionManagement: React.FC = () => {
         }
     }, [selectedSlot, appointments, profile]);
 
-    // --- State: Edit/History ---
+    // --- State: Edit/History & Agenda Config ---
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
     const [editModeData, setEditModeData] = useState<any>(null);
     const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
     const [patientHistoryData, setPatientHistoryData] = useState<Appointment[]>([]);
     const [patientHistoryLoading, setPatientHistoryLoading] = useState(false);
+
+    // Self-Service Agenda Config State
+    const [isAgendaConfigModalOpen, setIsAgendaConfigModalOpen] = useState(false);
+    const [doctorConfigs, setDoctorConfigs] = useState<Record<string, DoctorAgendaConfig>>(() => {
+        try {
+            const saved = localStorage.getItem('doctor_agenda_configs');
+            return saved ? JSON.parse(saved) : {};
+        } catch (e) {
+            return {};
+        }
+    });
+
+    const handleSaveDoctorConfig = (config: DoctorAgendaConfig) => {
+        const updated = { ...doctorConfigs, [config.doctor_id]: config };
+        setDoctorConfigs(updated);
+        localStorage.setItem('doctor_agenda_configs', JSON.stringify(updated));
+        const docName = allDoctors.find(d => d.id === config.doctor_id)?.name?.split(' ')[0] || 'Médico';
+        addToast(`Configuração da grade de ${docName} atualizada!`, 'success');
+    };
 
     // --- State: Bulk Actions & Blocking ---
     const [selectedApts, setSelectedApts] = useState<string[]>([]);
@@ -676,38 +744,49 @@ const SessionManagement: React.FC = () => {
 
     const fetchAppointmentsHistory = async (planIds: string[]) => {
         try {
+            if (!planIds || planIds.length === 0) {
+                setAppointmentsHistory([]);
+                return;
+            }
+
             // Fetch ALL scheduled/completed appointments for the active plans to calculate indices
             // Supabase limits responses to 1000 rows max. We must paginate to get the full history!
+            // We also chunk planIds to avoid URL length limits when dealing with hundreds of patients.
             let allFetched: any[] = [];
-            let hasMore = true;
-            let from = 0;
-            const step = 999;
+            const chunkSize = 100;
+            
+            for (let i = 0; i < planIds.length; i += chunkSize) {
+                const chunk = planIds.slice(i, i + chunkSize);
+                let hasMore = true;
+                let from = 0;
+                const step = 999;
 
-            while (hasMore) {
-                const { data, error } = await supabase
-                    .from('appointments')
-                    .select(`
-                        id, date, status, type, attendance_status, treatment_plan_id,
-                        allocations:payment_allocations(
-                            amount,
-                            payment:therapy_payments(payment_method)
-                        )
-                    `).is('deleted_at', null)
-                    .in('treatment_plan_id', planIds)
-                    .order('date', { ascending: true })
-                    .range(from, from + step);
+                while (hasMore) {
+                    const { data, error } = await supabase
+                        .from('appointments')
+                        .select(`
+                            id, date, status, type, attendance_status, treatment_plan_id,
+                            allocations:payment_allocations(
+                                amount,
+                                payment:therapy_payments(payment_method)
+                            )
+                        `).is('deleted_at', null)
+                        .in('treatment_plan_id', chunk)
+                        .order('date', { ascending: true })
+                        .range(from, from + step);
 
-                if (error) throw error;
+                    if (error) throw error;
 
-                if (data) {
-                    allFetched = [...allFetched, ...data];
-                    if (data.length < step + 1) {
-                        hasMore = false;
+                    if (data) {
+                        allFetched = [...allFetched, ...data];
+                        if (data.length < step + 1) {
+                            hasMore = false;
+                        } else {
+                            from += step + 1;
+                        }
                     } else {
-                        from += step + 1;
+                        hasMore = false;
                     }
-                } else {
-                    hasMore = false;
                 }
             }
 
@@ -724,20 +803,20 @@ const SessionManagement: React.FC = () => {
             // Calculate the range to fetch based on the visible week OR visible month
             let fetchStart, fetchEnd;
 
-            if (view === 'weekly' || view === 'list') {
+            if (view === 'weekly' || view === 'list' || view === 'grid') {
                 const weekStart = startOfWeek(currentDate, { weekStartsOn: 1 });
                 const weekEnd = addDays(weekStart, 6);
 
-                // Fetch only strictly what is needed (+/- 1 day for safety)
-                fetchStart = addDays(weekStart, -1);
-                fetchEnd = addDays(weekEnd, 1);
+                // Fetch week range (+/- 2 days safety for timezone boundaries)
+                fetchStart = addDays(weekStart, -2);
+                fetchEnd = addDays(weekEnd, 2);
             } else {
                 const monthStart = startOfMonth(currentDate);
                 const monthEnd = endOfMonth(monthStart);
 
-                // Fetch strictly the month (+/- 1 day for safety)
-                fetchStart = addDays(monthStart, -1);
-                fetchEnd = addDays(monthEnd, 1);
+                // Fetch month range (+/- 2 days safety for timezone boundaries)
+                fetchStart = addDays(monthStart, -2);
+                fetchEnd = addDays(monthEnd, 2);
             }
 
             const { data, error } = await supabase
@@ -750,6 +829,8 @@ const SessionManagement: React.FC = () => {
                     treatment_plans(id, sessions_per_week, price_per_session, is_sus, status),
                     allocations:payment_allocations(amount, payment:therapy_payments(payment_method))
                 `).is('deleted_at', null)
+                .not('treatment_plan_id', 'is', null)
+                .in('type', ['Sessão', 'Avaliação'])
                 .gte('date', fetchStart.toISOString())
                 .lte('date', fetchEnd.toISOString())
                 .neq('status', 'waiting_sus')
@@ -784,9 +865,7 @@ const SessionManagement: React.FC = () => {
     }, []);
 
     useEffect(() => {
-        if (view === 'calendar' || view === 'weekly') {
-            fetchAppointments();
-        }
+        fetchAppointments();
     }, [view, currentDate]);
 
     // listeners removed in favor of global handleGlobalEsc added above
@@ -797,16 +876,18 @@ const SessionManagement: React.FC = () => {
                 includesNormalized(plan.patient?.name || '', searchTerm) ||
                 (plan.patient?.cpf || '').includes(searchTerm);
 
-            // Global search: ignore doctor/type filters if searching by name
             const matchesType = filterType === 'all' ||
                 (plan.specialty?.name.toLowerCase() || '').includes(filterType);
 
-            const matchesDoctor = selectedDoctorId === 'all' ||
-                plan.doctor_id === selectedDoctorId;
+            const planApts = appointments.filter(a => a.treatment_plan_id === plan.id);
+            const matchesDoctor = selectedDoctorIds.includes('all') ||
+                selectedDoctorIds.length === 0 ||
+                (plan.doctor_id && selectedDoctorIds.includes(plan.doctor_id)) ||
+                planApts.some(a => a.doctor_id && selectedDoctorIds.includes(a.doctor_id));
 
             return matchesSearch && matchesType && matchesDoctor;
         });
-    }, [plans, searchTerm, selectedDoctorId]);
+    }, [plans, appointments, searchTerm, selectedDoctorIds]);
 
     const filteredAppointments = useMemo(() => {
         return appointments.filter(apt => {
@@ -816,12 +897,15 @@ const SessionManagement: React.FC = () => {
             const matchesType = filterType === 'all' ||
                 (apt.specialty?.name.toLowerCase() || '').includes(filterType);
 
-            const matchesDoctor = selectedDoctorId === 'all' ||
-                apt.doctor_id === selectedDoctorId;
+            const plan = plans.find(p => p.id === apt.treatment_plan_id);
+            const matchesDoctor = selectedDoctorIds.includes('all') ||
+                selectedDoctorIds.length === 0 ||
+                (apt.doctor_id && selectedDoctorIds.includes(apt.doctor_id)) ||
+                (plan?.doctor_id && selectedDoctorIds.includes(plan.doctor_id));
 
             return matchesSearch && matchesType && matchesDoctor;
         });
-    }, [appointments, searchTerm, selectedDoctorId]);
+    }, [appointments, plans, searchTerm, selectedDoctorIds]);
 
 
     // Handle default doctor if none selected - REMOVED aggressive auto-selection to prevent flickering
@@ -875,7 +959,7 @@ const SessionManagement: React.FC = () => {
             const { error } = await supabase.from('blocked_dates').insert([{
                 date: format(dateToBlock, 'yyyy-MM-dd'),
                 reason: blockReason,
-                doctor_id: selectedDoctorId === 'all' ? null : selectedDoctorId
+                doctor_id: selectedDoctorIds.length === 1 && selectedDoctorIds[0] !== 'all' ? selectedDoctorIds[0] : null
             }]);
             if (error) throw error;
             addToast('Data bloqueada com sucesso.', 'success');
@@ -974,11 +1058,59 @@ const SessionManagement: React.FC = () => {
         }
     };
 
-    const getStatusForDay = (plan: EnhancedPlan, date: Date) => {
-        const dayName = dayNames[getDay(date)];
-        if (!plan.schedule_days?.includes(dayName)) return null;
+    const handleBulkDeleteAppointments = async () => {
+        if (selectedApts.length === 0 || actionLoading) return;
+        try {
+            setActionLoading(true);
+            const { error } = await supabase
+                .from('appointments')
+                .update({ deleted_at: new Date().toISOString() })
+                .in('id', selectedApts);
 
-        const session = plan.sessions?.find(s => isSameDay(parseISO(s.session_date), date));
+            if (error) throw error;
+            addToast(`${selectedApts.length} agendamento(s) excluído(s) com sucesso!`, 'success');
+            setSelectedApts([]);
+            fetchAppointments();
+        } catch (error: any) {
+            console.error('Error in bulk delete:', error);
+            addToast(`Erro ao excluir agendamentos: ${error.message}`, 'error');
+        } finally {
+            setActionLoading(false);
+            setConfirmModal(prev => ({ ...prev, isOpen: false }));
+        }
+    };
+
+    const isScheduledForDay = (scheduleDays: string[] | undefined, date: Date): boolean => {
+        if (!scheduleDays || !Array.isArray(scheduleDays) || scheduleDays.length === 0) return false;
+        const dayNum = getDay(date);
+        const variants: Record<number, string[]> = {
+            1: ['segunda-feira', 'segunda', 'seg'],
+            2: ['terça-feira', 'terça', 'terca-feira', 'terca', 'ter'],
+            3: ['quarta-feira', 'quarta', 'qua'],
+            4: ['quinta-feira', 'quinta', 'qui'],
+            5: ['sexta-feira', 'sexta', 'sex'],
+            6: ['sábado', 'sabado', 'sáb', 'sab'],
+            0: ['domingo', 'dom']
+        };
+        const targetVariants = variants[dayNum] || [];
+        return scheduleDays.some(s => {
+            if (!s) return false;
+            const sLower = s.trim().toLowerCase();
+            return targetVariants.some(v => sLower.includes(v));
+        });
+    };
+
+    const getStatusForDay = (plan: EnhancedPlan, date: Date) => {
+        if (!isScheduledForDay(plan.schedule_days, date)) return null;
+
+        const session = plan.sessions?.find(s => {
+            if (!s || !s.session_date) return false;
+            try {
+                return isSameDay(parseISO(s.session_date), date);
+            } catch {
+                return false;
+            }
+        });
         return session ? session.status : 'scheduled';
     };
 
@@ -1149,8 +1281,11 @@ const SessionManagement: React.FC = () => {
                 await supabase.from('therapy_sessions').insert([{ plan_id: planId, session_date: isoDate, status }]);
             }
 
-            // 3. Rebalance payments!
-            await rebalancePayments(planId, plan.price_per_session || 0);
+            // 3. Rebalance payments! (Faltas liberam o valor pago automaticamente para a próxima sessão)
+            const unitPrice = plan.is_paying === false ? 0 : (plan.price_per_session && plan.price_per_session > 0 ? plan.price_per_session : DEFAULT_SESSION_PRICE);
+            if (plan.is_paying !== false) {
+                await rebalancePayments(planId, unitPrice);
+            }
 
             // 4. Automated Discharge (Alta) Logic
             if (status === 'attended') {
@@ -1172,6 +1307,8 @@ const SessionManagement: React.FC = () => {
                 } else {
                     addToast('Presença registrada e créditos atualizados!', 'success');
                 }
+            } else if ((status === 'missed' || status === 'justified') && plan.is_paying !== false) {
+                addToast('Falta registrada. Qualquer valor já pago passou automaticamente para a próxima sessão.', 'info');
             } else {
                 addToast('Status atualizado!', 'success');
             }
@@ -1465,36 +1602,34 @@ const SessionManagement: React.FC = () => {
         }
     };
 
-    const handleRecordPayment = async (planId: string) => {
-        if (!paymentAmount || isNaN(Number(paymentAmount))) {
+    const handleRecordPayment = async (planId: string, overrideAmount?: number) => {
+        const rawValue = overrideAmount !== undefined ? overrideAmount : Number(paymentAmount);
+        if (!rawValue || isNaN(rawValue) || rawValue <= 0) {
             addToast('Informe um valor válido.', 'error');
             return;
         }
 
         try {
             setActionLoading(true);
-            const amount = Number(paymentAmount);
-            const plan = plans.find(p => p.id === planId);
+            const amount = Number(rawValue);
+            const plan = plans.find(p => p.id === planId) || selectedSlot?.plan;
             if (!plan) throw new Error('Plano não encontrado.');
 
-            // 1.5 Check if plan price needs update (either zero-fix or user manual edit)
-            let currentPrice = plan.price_per_session || 0;
+            // Taxa padrão R$ 15/sessão (ou o valor editado manualmente no campo de custo da sessão)
+            let currentPrice = plan.price_per_session && plan.price_per_session > 0 ? plan.price_per_session : DEFAULT_SESSION_PRICE;
             const newSessionPrice = Number(sessionPrice);
 
             if (newSessionPrice > 0 && newSessionPrice !== currentPrice) {
-                console.log(`Updating plan price from ${currentPrice} to ${newSessionPrice}`);
                 currentPrice = newSessionPrice;
-
                 await supabase
                     .from('treatment_plans')
-                    .update({ price_per_session: currentPrice })
+                    .update({ price_per_session: currentPrice, is_paying: true })
                     .eq('id', planId);
-
-                addToast(`Preço do plano atualizado para R$ ${currentPrice}`, 'info');
-            } else if (currentPrice <= 0 && amount > 0) {
-                // ... (existing zero-fix logic fallback)
-                currentPrice = amount;
-                await supabase.from('treatment_plans').update({ price_per_session: amount }).eq('id', planId);
+            } else if (!plan.price_per_session || plan.price_per_session <= 0 || plan.is_paying === false) {
+                await supabase
+                    .from('treatment_plans')
+                    .update({ price_per_session: currentPrice, is_paying: true })
+                    .eq('id', planId);
             }
 
             // 1. Registrar o pagamento principal
@@ -1510,28 +1645,27 @@ const SessionManagement: React.FC = () => {
 
             if (paymentError) throw paymentError;
 
-            // 2. Rebalancear tudo para este plano (using potentially updated price)
-            const result = await rebalancePayments(planId, currentPrice);
+            // 2. Rebalancear créditos para este plano
+            await rebalancePayments(planId, currentPrice);
 
-            addToast('Pagamento registrado e créditos distribuídos!', 'success');
+            const sessionsCovered = currentPrice > 0 ? Math.round((amount / currentPrice) * 10) / 10 : 0;
+            addToast(`Pagamento de R$ ${amount.toFixed(2).replace('.', ',')} (${sessionsCovered} ${sessionsCovered === 1 ? 'sessão' : 'sessões'}) registrado!`, 'success');
 
             setPaymentAmount('');
 
             // Fetch updated data from DB
             fetchPlans();
-            if (view === 'calendar' || view === 'weekly') {
-                fetchAppointments();
-            }
+            fetchAppointments();
 
             // Sync the current modal state with the new DB data
             const { data: refreshedPlan } = await supabase
                 .from('treatment_plans')
                 .select(`
                     *,
-                    patient:patients(name, cpf, phone, birth_date, is_blocked, unexcused_absences),
+                    patient:patients(name, cpf, phone, birth_date, is_blocked, unexcused_absences, is_sus),
                     doctor:doctors(name),
                     specialty:specialties(name),
-                    sessions:therapy_sessions(*),
+                    sessions:appointments(id, date, status, attendance_status, type),
                     payments:therapy_payments(*)
                 `).is('deleted_at', null)
                 .eq('id', planId)
@@ -1548,6 +1682,58 @@ const SessionManagement: React.FC = () => {
                 return;
             }
             addToast(`Erro ao registrar pagamento: ${error.message}`, 'error');
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
+    const handleUpdateBillingProfile = async (planId: string, isPaying: boolean, exemptionReason: string | null) => {
+        try {
+            setActionLoading(true);
+            const plan = plans.find(p => p.id === planId) || selectedSlot?.plan;
+            if (!plan) return;
+
+            const updatedNotes = applyExemptionReasonToNotes(plan.notes, isPaying ? null : exemptionReason);
+            const nextPrice = isPaying ? (plan.price_per_session && plan.price_per_session > 0 ? plan.price_per_session : DEFAULT_SESSION_PRICE) : 0;
+            const nextIsSus = !isPaying && exemptionReason === 'Encaminhamento SUS' ? true : plan.is_sus;
+
+            const { error } = await supabase
+                .from('treatment_plans')
+                .update({
+                    is_paying: isPaying,
+                    price_per_session: nextPrice,
+                    notes: updatedNotes,
+                    is_sus: nextIsSus
+                })
+                .eq('id', planId);
+
+            if (error) throw error;
+
+            if (isPaying) {
+                setSessionPrice(String(nextPrice));
+                await rebalancePayments(planId, nextPrice);
+                addToast(`Perfil alterado para Pagante (R$ ${nextPrice}/sessão).`, 'success');
+            } else {
+                addToast(`Paciente marcado como Isento (${exemptionReason || 'Benefício/SUS'}).`, 'success');
+            }
+
+            fetchPlans();
+            fetchAppointments();
+
+            if (selectedSlot) {
+                setSelectedSlot({
+                    ...selectedSlot,
+                    plan: {
+                        ...selectedSlot.plan,
+                        is_paying: isPaying,
+                        price_per_session: nextPrice,
+                        notes: updatedNotes,
+                        is_sus: nextIsSus
+                    }
+                });
+            }
+        } catch (error: any) {
+            addToast(`Erro ao atualizar perfil financeiro: ${error.message}`, 'error');
         } finally {
             setActionLoading(false);
         }
@@ -1772,7 +1958,7 @@ const SessionManagement: React.FC = () => {
                         >
                             <div className="flex items-center justify-between mb-2">
                                 <button
-                                    onClick={() => navigate('/agendamentos', { state: { action: 'new', targetTab: 'sessao', preSelectedDate: format(day, 'yyyy-MM-dd'), returnTo: '/agendamentos/sessoes', selectedDoctorId: selectedDoctorId } })}
+                                    onClick={() => navigate('/agendamentos', { state: { action: 'new', targetTab: 'sessao', preSelectedDate: format(day, 'yyyy-MM-dd'), returnTo: '/agendamentos/sessoes', selectedDoctorId: selectedDoctorIds[0] !== 'all' ? selectedDoctorIds[0] : undefined } })}
                                     className="p-1 px-1.5 bg-indigo-50 text-indigo-600 rounded-lg opacity-0 group-hover:opacity-100 transition-all hover:bg-indigo-600 hover:text-white border border-indigo-100 flex items-center gap-1"
                                     title="Novo agendamento"
                                 >
@@ -1836,7 +2022,7 @@ const SessionManagement: React.FC = () => {
         }
 
         return (
-            <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xl shadow-slate-200/50 animate-in fade-in">
+            <div className="glass-panel rounded-3xl overflow-hidden animate-in fade-in">
                 <div className="grid grid-cols-5 bg-slate-50 border-b border-slate-200">{headerDays}</div>
                 <div>{rows}</div>
             </div>
@@ -1845,8 +2031,8 @@ const SessionManagement: React.FC = () => {
 
     const renderWeeklyAgenda = () => {
         return (
-            <div className="bg-white rounded-[2.5rem] border border-slate-200 shadow-xl mb-32">
-                <div className="grid grid-cols-5 border-b border-slate-100 sticky top-[104px] z-30 bg-white shadow-sm rounded-t-[2.5rem]">
+            <div className="glass-panel rounded-3xl mb-28 overflow-hidden">
+                <div className="grid grid-cols-5 border-b border-slate-200/70 relative z-20 bg-white/85 rounded-t-3xl">
                     {weekDays.map(day => (
                         <div key={day.toString()} className={`p-4 text-center border-r border-slate-100 last:border-0 relative group ${isSameDay(day, new Date()) ? 'bg-indigo-50/20' : ''}`}>
                             <div className="flex items-center justify-center gap-2 mb-1">
@@ -1861,7 +2047,7 @@ const SessionManagement: React.FC = () => {
                             </div>
                             <div className="flex items-center justify-center gap-2">
                                 <p className={`text-lg font-black ${isSameDay(day, new Date()) ? 'text-indigo-600' : 'text-slate-900'}`}>{format(day, 'dd')}</p>
-                                {blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd') && (b.doctor_id === null || (selectedDoctorId !== 'all' && b.doctor_id === selectedDoctorId))) && (
+                                {blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd') && (b.doctor_id === null || selectedDoctorIds.includes('all') || (b.doctor_id && selectedDoctorIds.includes(b.doctor_id)))) && (
                                     <LockIcon size={12} className="text-rose-500 fill-rose-50" />
                                 )}
                             </div>
@@ -1871,7 +2057,7 @@ const SessionManagement: React.FC = () => {
                                     onClick={() => {
                                         const block = blockedDates.find(b => 
                                             b.date === format(day, 'yyyy-MM-dd') && 
-                                            (b.doctor_id === null || (selectedDoctorId !== 'all' && b.doctor_id === selectedDoctorId))
+                                            (b.doctor_id === null || selectedDoctorIds.includes('all') || (b.doctor_id && selectedDoctorIds.includes(b.doctor_id)))
                                         );
                                         if (block) {
                                             if (window.confirm('Deseja remover o bloqueio desta data?')) {
@@ -1882,14 +2068,14 @@ const SessionManagement: React.FC = () => {
                                             setIsBlockingModalOpen(true);
                                         }
                                     }}
-                                    className={`p-1.5 rounded-xl border-2 transition-all shadow-lg flex items-center gap-1 active:scale-90 bg-white ${blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd')) ? 'border-rose-100 text-rose-500 hover:bg-rose-600 hover:text-white hover:border-rose-600' : 'border-slate-100 text-slate-400 hover:bg-slate-900 hover:text-white hover:border-slate-900'}`}
-                                title={blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd') && (b.doctor_id === null || (selectedDoctorId !== 'all' && b.doctor_id === selectedDoctorId))) ? "Remover bloqueio" : "Bloquear esta data"}
+                                    className={`p-1.5 rounded-xl border transition-all shadow-xs flex items-center gap-1 active:scale-90 bg-white ${blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd')) ? 'border-rose-200/70 text-rose-500 hover:bg-rose-600 hover:text-white hover:border-rose-600' : 'border-slate-200/70 text-slate-400 hover:bg-slate-900 hover:text-white hover:border-slate-900'}`}
+                                title={blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd') && (b.doctor_id === null || selectedDoctorIds.includes('all') || (b.doctor_id && selectedDoctorIds.includes(b.doctor_id)))) ? "Remover bloqueio" : "Bloquear esta data"}
                                 >
-                                    {blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd') && (b.doctor_id === null || (selectedDoctorId !== 'all' && b.doctor_id === selectedDoctorId))) ? <UnlockIcon size={14} /> : <LockIcon size={14} />}
+                                    {blockedDates.some(b => b.date === format(day, 'yyyy-MM-dd') && (b.doctor_id === null || selectedDoctorIds.includes('all') || (b.doctor_id && selectedDoctorIds.includes(b.doctor_id)))) ? <UnlockIcon size={14} /> : <LockIcon size={14} />}
                                 </button>
                                 <button
-                                    onClick={() => navigate('/agendamentos', { state: { action: 'new', targetTab: 'sessao', preSelectedDate: format(day, 'yyyy-MM-dd'), returnTo: '/agendamentos/sessoes', selectedDoctorId: selectedDoctorId } })}
-                                    className="p-1.5 bg-white rounded-xl border-2 border-slate-100 text-indigo-600 shadow-lg shadow-indigo-100/50 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 flex items-center gap-1 active:scale-90"
+                                    onClick={() => navigate('/agendamentos', { state: { action: 'new', targetTab: 'sessao', preSelectedDate: format(day, 'yyyy-MM-dd'), returnTo: '/agendamentos/sessoes', selectedDoctorId: selectedDoctorIds.length === 1 && selectedDoctorIds[0] !== 'all' ? selectedDoctorIds[0] : undefined } })}
+                                    className="p-1.5 bg-white rounded-xl border border-slate-200/70 text-indigo-600 shadow-xs hover:bg-indigo-600 hover:text-white hover:border-indigo-600 flex items-center gap-1 active:scale-90"
                                     title="Novo agendamento"
                                 >
                                     <Plus size={14} strokeWidth={3} />
@@ -1901,76 +2087,25 @@ const SessionManagement: React.FC = () => {
 
                 <div className="grid grid-cols-5 min-h-[400px]">
                     {(() => {
-                        // --- GHOST BUSTER PROJECTION LOGIC ---
-                        // 1. Iniciar contador de projeções já exibidas para cada plano nesta semana vista
-                        const sessionCounters = new Map<string, number>();
+                        // Exibe APENAS sessões físicas reais registradas no banco (sem criar sessões fantasmas/projeções)
                         const visualCredits = new Map<string, number>();
                         plans.forEach(p => visualCredits.set(p.id, calculateBalance(p)));
 
                         return weekDays.map(day => {
-                            const dayName = dayNames[getDay(day)];
                             const dayApts = filteredAppointments.filter(a => isSameDay(parseISO(a.date), day));
-                            const allDayApts = dayApts;
                             const visibleDayApts = dayApts.filter(a => a.attendance_status !== 'cancelled');
 
-                            const dayPlans: any[] = [];
-
-                            filteredPlans.filter(p => p.status === 'active').forEach(p => {
-                                // B1. Verificar se é dia de agenda do plano
-                                if (!p.schedule_days?.includes(dayName)) return;
-
-                                // B2. Verificar se já existe agendamento físico deste plano NESTE dia
-                                // BUGFIX: Se existir um agendamento cancelado (tombstone), ele deve SUPRIMIR a projeção matemática para evitar clones após reagendamentos.
-                                if (allDayApts.some(a => a.treatment_plan_id === p.id)) return;
-
-                                // B3. Filtros de data (Start Date e Bloqueio de Passado)
-                                if (p.start_date && compareAsc(parseISO(p.start_date), day) > 0) return;
-                                if (compareAsc(startOfDay(new Date()), startOfDay(day)) > 0) return;
-
-                                // B3.5 Bloqueio de Projeções para Planos de 1 Sessão (Avulsos antigos/Lixo de BD)
-                                // O usuário reportou que pacientes aparecem com badge 1/1. Como não existem 
-                                // planos contínuos de 1 sessão (apenas avaliações e sessões únicas fixas), 
-                                // não devemos projetar fantasmas infinitos para eles.
-                                if (p.total_sessions === 1) return;
-
-                                // B4. Logica de Capacidade (Ghost Buster)
-                                const allPhysicalForPlan = appointmentsHistory.filter(a =>
-                                    a.treatment_plan_id === p.id &&
-                                    a.attendance_status !== 'cancelled' &&
-                                    a.type !== 'Avaliação'
-                                );
-
-                                const physicalBefore = allPhysicalForPlan.filter(a => new Date(a.date) < day).length;
-                                const showedSoFar = sessionCounters.get(p.id) || 0;
-
-                                // Só projeta se a soma de físicos (em qqr data) + projeções já mostradas for menor que o limite
-                                const totalAccounted = allPhysicalForPlan.length + showedSoFar;
-
-                                if (!p.total_sessions || totalAccounted < p.total_sessions) {
-                                    // Calcular número da sessão para exibição
-                                    const sessionNum = physicalBefore + showedSoFar + 1;
-
-                                    dayPlans.push({
-                                        ...p,
-                                        _sessionNum: sessionNum
-                                    });
-
-                                    sessionCounters.set(p.id, showedSoFar + 1);
-                                }
-                            });
-
-                            const combinedItems: { type: 'physical' | 'projection'; data: any }[] = [
-                                ...visibleDayApts.map(apt => ({ type: 'physical' as const, data: apt })),
-                                ...dayPlans.map(plan => ({ type: 'projection' as const, data: plan }))
-                            ].sort((a, b) => {
-                                const timeA = a.type === 'physical' ? format(parseISO(a.data.date), 'HH:mm') : (a.data.schedule_time || '00:00');
-                                const timeB = b.type === 'physical' ? format(parseISO(b.data.date), 'HH:mm') : (b.data.schedule_time || '00:00');
-                                return timeA.localeCompare(timeB);
-                            });
+                            const combinedItems: { type: 'physical' | 'projection'; data: any }[] = visibleDayApts
+                                .map(apt => ({ type: 'physical' as const, data: apt }))
+                                .sort((a, b) => {
+                                    const timeA = format(parseISO(a.data.date), 'HH:mm');
+                                    const timeB = format(parseISO(b.data.date), 'HH:mm');
+                                    return timeA.localeCompare(timeB);
+                                });
 
                             const blockedInfo = blockedDates.find(b => 
                                 b.date === format(day, 'yyyy-MM-dd') && 
-                                (b.doctor_id === null || (selectedDoctorId !== 'all' && b.doctor_id === selectedDoctorId))
+                                (b.doctor_id === null || selectedDoctorIds.includes('all') || (b.doctor_id && selectedDoctorIds.includes(b.doctor_id)))
                             );
 
                             return (
@@ -2132,7 +2267,7 @@ const SessionManagement: React.FC = () => {
 
                                                         <div className="flex items-center gap-1.5 w-full mb-0.5">
                                                             <p className="text-xs font-black text-slate-900 truncate capitalize leading-tight flex-1 group-hover:text-indigo-600 transition-colors">
-                                                                {plan.patient?.name.toLowerCase()}
+                                                                {plan.patient?.name?.toLowerCase() || 'paciente'}
                                                             </p>
                                                             {plan.status === 'alta' && (
                                                                 <span className="shrink-0 text-[8px] bg-slate-700 text-white px-1.5 py-0.5 rounded font-black italic shadow-sm uppercase">ALTA</span>
@@ -2158,10 +2293,19 @@ const SessionManagement: React.FC = () => {
     };
 
     const calculateBalance = (plan: EnhancedPlan) => {
+        if (plan.is_paying === false) return 0;
+        const unitPrice = plan.price_per_session && plan.price_per_session > 0 ? plan.price_per_session : DEFAULT_SESSION_PRICE;
         const totalPaid = plan.payments?.reduce((sum, p) => sum + Number(p.amount), 0) || 0;
-        // Use attendance_status for reliability. Skip evaluations as they are free.
-        const attendedSessions = plan.sessions?.filter((s: any) => s.attendance_status === 'attended' && s.type !== 'Avaliação') || [];
-        const costOfAttended = attendedSessions.length * (plan.price_per_session || 0);
+
+        // Conta presenças reais (nunca cobra faltas justificadas/não justificadas nem avaliações)
+        const historyAttended = appointmentsHistory.filter(
+            (a: any) => a.treatment_plan_id === plan.id && a.attendance_status === 'attended' && a.type !== 'Avaliação'
+        );
+        const planSessionsAttended = (plan.sessions || []).filter(
+            (s: any) => (s.attendance_status === 'attended' || s.status === 'attended') && s.type !== 'Avaliação'
+        );
+        const attendedCount = historyAttended.length > 0 ? historyAttended.length : planSessionsAttended.length;
+        const costOfAttended = attendedCount * unitPrice;
         return parseFloat((totalPaid - costOfAttended).toFixed(2));
     };
 
@@ -2182,7 +2326,7 @@ const SessionManagement: React.FC = () => {
 
             if (error) throw error;
 
-            generateFinancialDetailedReport({
+            await generateFinancialDetailedReport({
                 patientName: plan.patient?.name || 'Paciente',
                 patientCpf: plan.patient?.cpf || '',
                 payments: fullPayments || [],
@@ -2222,27 +2366,21 @@ const SessionManagement: React.FC = () => {
             );
         }
 
-        return (
-            <div className="space-y-6 pb-20">
-                {datesInRange.map(date => {
+        const renderedDayCards = datesInRange.map(date => {
                     const dateStr = format(date, 'yyyy-MM-dd');
                     const dayOfWeekName = format(date, 'EEEE', { locale: ptBR });
                     const isWeekend = getDay(date) === 0 || getDay(date) === 6;
 
-                    // Search for appointments on this date
-                    const dayApts = appointmentsHistory.filter(a => a.date.startsWith(dateStr));
-                    const visibleDayApts = dayApts.filter(a => a.attendance_status !== 'cancelled');
-
-                    const dayProjections = activePlans.filter(p => {
-                        if (!p.schedule_days?.includes(dayOfWeekName)) return false;
-                        // B2. Suppress mathematical projection if an explicit appointment exists (even if cancelled/tombstone)
-                        if (dayApts.some(a => a.treatment_plan_id === p.id)) return false;
-
-                        // B3. Filtros de data (Start Date e Bloqueio de Passado)
-                        if (p.start_date && compareAsc(parseISO(p.start_date), date) > 0) return false;
-                        if (compareAsc(startOfDay(new Date()), startOfDay(date)) > 0) return false;
-                        return true;
+                    // Usa apenas agendamentos reais da agenda atual (alinhado com Grade, Agenda e Calendário — sem projeções fantasma)
+                    const dayApts = appointments.filter(a => {
+                        if (!a || !a.date) return false;
+                        try {
+                            return isSameDay(parseISO(a.date), date);
+                        } catch (e) {
+                            return a.date.startsWith(dateStr);
+                        }
                     });
+                    const visibleDayApts = dayApts.filter(a => a.attendance_status !== 'cancelled');
 
                     // Filter day appointments by active plans (respects doctor/search filters)
                     const filteredDayApts = visibleDayApts.filter(a => activePlans.some(p => p.id === a.treatment_plan_id));
@@ -2252,11 +2390,10 @@ const SessionManagement: React.FC = () => {
                     const missedCount = new Set(filteredDayApts.filter(a => a.attendance_status === 'missed').map(a => a.treatment_plan_id)).size;
                     const justifiedCount = new Set(filteredDayApts.filter(a => a.attendance_status === 'justified').map(a => a.treatment_plan_id)).size;
 
-                    // Combine unique plan IDs
-                    const planIdsOnThisDay = Array.from(new Set([
-                        ...visibleDayApts.filter(a => activePlans.some(p => p.id === a.treatment_plan_id)).map(a => a.treatment_plan_id),
-                        ...dayProjections.map(p => p.id)
-                    ]));
+                    // Combine unique real scheduled plan IDs
+                    const planIdsOnThisDay = Array.from(new Set(
+                        filteredDayApts.map(a => a.treatment_plan_id)
+                    ));
 
                     if (planIdsOnThisDay.length === 0 || isWeekend) return null;
 
@@ -2318,7 +2455,7 @@ const SessionManagement: React.FC = () => {
                                                     targetTab: 'sessao',
                                                     preSelectedDate: format(date, 'yyyy-MM-dd'),
                                                     returnTo: '/agendamentos/sessoes',
-                                                    selectedDoctorId: selectedDoctorId
+                                                    selectedDoctorId: selectedDoctorIds.length === 1 ? selectedDoctorIds[0] : undefined
                                                 }
                                             });
                                         }}
@@ -2456,7 +2593,7 @@ const SessionManagement: React.FC = () => {
                                                                                         planId: plan.id,
                                                                                         action: 'bulk_exceeded',
                                                                                         title: 'Limpar Extras',
-                                                                                        message: `Deseja remover as sessões que excedem o limite de ${plan.patient?.name.split(' ')[0]}?`
+                                                                                        message: `Deseja remover as sessões que excedem o limite de ${plan.patient?.name ? plan.patient.name.split(' ')[0] : 'Paciente'}?`
                                                                                     });
                                                                                     setOpenMenuId(null);
                                                                                 }}
@@ -2474,7 +2611,7 @@ const SessionManagement: React.FC = () => {
                                                                         </button>
                                                                         <button
                                                                             onClick={async () => {
-                                                                                setConfirmModal({ isOpen: true, planId: plan.id, action: 'discharge', title: 'Dar Alta', message: `Deseja realmente dar ALTA para ${plan.patient?.name.split(' ')[0]}?` });
+                                                                                setConfirmModal({ isOpen: true, planId: plan.id, action: 'discharge', title: 'Dar Alta', message: `Deseja realmente dar ALTA para ${plan.patient?.name ? plan.patient.name.split(' ')[0] : 'Paciente'}?` });
                                                                                 setOpenMenuId(null);
                                                                             }}
                                                                             className="w-full text-left px-3 py-2 text-[10px] font-bold text-indigo-600 hover:bg-indigo-50 flex items-center gap-2"
@@ -2493,125 +2630,425 @@ const SessionManagement: React.FC = () => {
                             )}
                         </div>
                     );
-                })}
+                }).filter(Boolean);
+
+        if (renderedDayCards.length === 0) {
+            return (
+                <div className="p-16 text-center bg-white rounded-[2.5rem] border border-slate-100 shadow-sm animate-in fade-in">
+                    <div className="bg-indigo-50 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4 text-indigo-500">
+                        <CalendarDays size={32} />
+                    </div>
+                    <h3 className="text-lg font-black text-slate-800 mb-1">Nenhum agendamento nesta semana</h3>
+                    <p className="text-xs text-slate-400 font-medium">Não há sessões registradas ou previstas para a semana selecionada ({format(rangeStart, "dd/MM")} a {format(rangeEnd, "dd/MM")}).</p>
+                </div>
+            );
+        }
+
+        return (
+            <div className="space-y-6 pb-20">
+                {renderedDayCards}
+            </div>
+        );
+    };
+
+
+    const getDoctorConfig = useCallback((docId: string): DoctorAgendaConfig => {
+        if (docId !== 'all' && doctorConfigs[docId]) {
+            return doctorConfigs[docId];
+        }
+        const doc = allDoctors.find(d => d.id === docId);
+        const specName = (doc?.spec?.name || '').toLowerCase();
+
+        if (specName.includes('acupuntura')) {
+            return {
+                doctor_id: docId,
+                active_days: [4], // Quinta-feira
+                start_time: '08:00',
+                end_time: '09:30',
+                slot_interval: 30,
+                max_patients_per_slot: 1,
+                evaluation_slots_reserved: 1,
+            };
+        }
+        if (specName.includes('fisioterapia')) {
+            return {
+                doctor_id: docId,
+                active_days: [1, 2, 3, 4, 5],
+                start_time: '14:00',
+                end_time: '18:00',
+                slot_interval: 60,
+                max_patients_per_slot: 5,
+                evaluation_slots_reserved: 1,
+            };
+        }
+        if (specName.includes('psicologia')) {
+            return {
+                doctor_id: docId,
+                active_days: [1, 2, 3, 4, 5],
+                start_time: '11:00',
+                end_time: '16:00',
+                slot_interval: 60,
+                max_patients_per_slot: 5,
+                evaluation_slots_reserved: 1,
+            };
+        }
+
+        return {
+            doctor_id: docId,
+            active_days: [1, 2, 3, 4, 5],
+            start_time: '07:00',
+            end_time: '19:00',
+            slot_interval: 60,
+            max_patients_per_slot: 5,
+            evaluation_slots_reserved: 1,
+        };
+    }, [doctorConfigs, allDoctors]);
+
+    const handleOpenNewAppointmentSlot = (dateStr: string, timeStr: string) => {
+        const singleDocId = selectedDoctorIds.length === 1 && selectedDoctorIds[0] !== 'all' ? selectedDoctorIds[0] : undefined;
+        setEditModeData({
+            date: dateStr,
+            schedule_time: timeStr,
+            doctor_id: singleDocId,
+            type: 'Sessão'
+        });
+        setIsEditModalOpen(true);
+    };
+
+    const renderGrid = () => {
+        const activeConfigs = selectedDoctorIds.includes('all') || selectedDoctorIds.length === 0
+            ? [getDoctorConfig('all')]
+            : selectedDoctorIds.map(id => getDoctorConfig(id));
+
+        const startTimes = activeConfigs.map(c => c.start_time || '07:00').sort();
+        const endTimes = activeConfigs.map(c => c.end_time || '19:00').sort();
+        const minStart = startTimes[0] || '07:00';
+        const maxEnd = endTimes[endTimes.length - 1] || '19:00';
+
+        const generateTimeSlots = (start: string, end: string, interval: 30 | 60) => {
+            const slots: string[] = [];
+            const [startH, startM] = (start || '07:00').split(':').map(Number);
+            const [endH, endM] = (end || '19:00').split(':').map(Number);
+
+            let current = startH * 60 + startM;
+            const limit = endH * 60 + endM;
+
+            while (current <= limit) {
+                const h = Math.floor(current / 60);
+                const m = current % 60;
+                slots.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+                current += interval;
+            }
+            return slots.length > 0 ? slots : ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
+        };
+
+        const TIME_SLOTS = generateTimeSlots(minStart, maxEnd, 60);
+
+        return (
+            <div className="bg-white rounded-[2.5rem] border border-slate-200 shadow-xl mb-32 overflow-hidden animate-in fade-in">
+                {/* Header: Days of the week */}
+                <div className="grid grid-cols-5 border-b border-slate-200 sticky top-0 z-30 bg-white shadow-md rounded-t-[2.5rem]">
+                    {weekDays.map((day, idx) => {
+                        const dayOfWeekNum = getDay(day); // 0=Dom, 1=Seg, 2=Ter, 3=Qua, 4=Qui, 5=Sex, 6=Sáb
+                        const isWorkingDay = selectedDoctorIds.includes('all') || selectedDoctorIds.length === 0 || selectedDoctorIds.some(docId => getDoctorConfig(docId).active_days.includes(dayOfWeekNum));
+                        const dayApts = filteredAppointments.filter(a => isSameDay(parseISO(a.date), day) && a.attendance_status !== 'cancelled');
+                        const isToday = isSameDay(day, new Date());
+
+                        return (
+                            <div
+                                key={day.toString()}
+                                className={`p-4 text-center border-r border-slate-200 last:border-0 relative group bg-white ${
+                                    isToday ? 'bg-indigo-50/40' : !isWorkingDay ? 'bg-slate-50 opacity-70' : ''
+                                } ${idx === 0 ? 'rounded-tl-[2.5rem]' : ''} ${idx === 4 ? 'rounded-tr-[2.5rem]' : ''}`}
+                            >
+                                <div className="flex items-center justify-center gap-2 mb-1">
+                                    <input
+                                        type="checkbox"
+                                        className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                        checked={dayApts.length > 0 && dayApts.every(a => selectedApts.includes(a.id))}
+                                        onChange={() => toggleSelectDay(day)}
+                                    />
+                                    <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{format(day, 'eee', { locale: ptBR })}</p>
+                                </div>
+                                <div className="flex items-center justify-center gap-2">
+                                    <p className={`text-lg font-black ${isToday ? 'text-indigo-600' : 'text-slate-900'}`}>{format(day, 'dd/MM')}</p>
+                                </div>
+                                <p className="text-[9px] font-bold uppercase tracking-tight mt-0.5 text-slate-400">
+                                    {isWorkingDay ? `${dayApts.length} agendamentos` : 'Sem Atendimento'}
+                                </p>
+                            </div>
+                        );
+                    })}
+                </div>
+
+                {/* Rows: Hour Slots across all Days */}
+                <div className="divide-y divide-slate-100">
+                    {TIME_SLOTS.map(slotTime => {
+                        const [slotH, slotM] = slotTime.split(':').map(Number);
+
+                        return (
+                            <div key={slotTime} className="grid grid-cols-5 divide-x divide-slate-100 min-h-[110px] group/row">
+                                {weekDays.map(day => {
+                                    const dayOfWeekNum = getDay(day);
+                                    const isWorkingDay = selectedDoctorIds.includes('all') || selectedDoctorIds.length === 0 || selectedDoctorIds.some(docId => getDoctorConfig(docId).active_days.includes(dayOfWeekNum));
+                                    const dayFormatted = format(day, 'yyyy-MM-dd');
+                                    const primaryConfig = getDoctorConfig(selectedDoctorIds.length === 1 ? selectedDoctorIds[0] : 'all');
+
+                                    // Filter appointments for this cell
+                                    const cellAppointments = filteredAppointments.filter(apt => {
+                                        if (!isSameDay(parseISO(apt.date), day)) return false;
+                                        const aptDate = parseISO(apt.date);
+                                        if (primaryConfig.slot_interval === 30) {
+                                            return aptDate.getHours() === slotH && aptDate.getMinutes() === slotM;
+                                        } else {
+                                            return aptDate.getHours() === slotH;
+                                        }
+                                    });
+
+                                    const capacity = primaryConfig.max_patients_per_slot || 5;
+                                    const occupied = cellAppointments.length;
+                                    const evalCount = cellAppointments.filter(a => a.type === 'Avaliação' || (a.treatment_plans as any)?.type === 'Avaliação').length;
+                                    const reservedEval = primaryConfig.evaluation_slots_reserved || 0;
+
+                                    return (
+                                        <div
+                                            key={day.toString()}
+                                            className={`p-2.5 transition-all hover:bg-slate-50/80 relative flex flex-col justify-between group/cell border-b border-slate-50 ${!isWorkingDay ? 'bg-slate-50/40 opacity-70' : ''}`}
+                                        >
+                                            {/* Cell Time Header & Capacity */}
+                                            <div className="flex items-center justify-between mb-2 pb-1 border-b border-slate-100">
+                                                <span className="text-[10px] font-black text-slate-500 tracking-tight flex items-center gap-1">
+                                                    <Clock size={10} className="text-indigo-500" />
+                                                    {slotTime}
+                                                </span>
+                                                <div className="flex items-center gap-1">
+                                                    {reservedEval > 0 && (
+                                                        <span className="text-[7px] font-black px-1 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200" title={`Reserva para ${reservedEval} Avaliação/Triagem`}>
+                                                            {evalCount}/{reservedEval} Aval
+                                                        </span>
+                                                    )}
+                                                    <span className={`text-[8px] font-black px-1.5 py-0.5 rounded-full border ${
+                                                        occupied >= capacity
+                                                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                            : occupied > 0
+                                                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                            : 'bg-slate-50 text-slate-400 border-slate-100'
+                                                    }`}>
+                                                        {occupied}/{capacity}
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            {/* Patient Cards inside Cell */}
+                                            <div className="space-y-1.5 flex-1 mb-2">
+                                                {cellAppointments.map(apt => {
+                                                    const plan = plans.find(p => p.id === apt.treatment_plan_id);
+                                                    const status = apt.attendance_status || null;
+                                                    const isEval = apt.type === 'Avaliação';
+
+                                                    const statusStyles =
+                                                        status === 'attended'
+                                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 shadow-sm'
+                                                            : status === 'missed'
+                                                            ? 'bg-rose-50 text-rose-800 border-rose-200 shadow-sm'
+                                                            : status === 'justified'
+                                                            ? 'bg-amber-50 text-amber-800 border-amber-200 shadow-sm'
+                                                            : isEval
+                                                            ? 'bg-amber-50/70 text-slate-800 border-amber-300 shadow-sm'
+                                                            : 'bg-white text-slate-800 border-slate-200 shadow-sm hover:border-indigo-300';
+
+                                                    return (
+                                                        <div
+                                                            key={apt.id}
+                                                            className={`p-2 rounded-xl border transition-all text-xs relative group/card ${statusStyles}`}
+                                                        >
+                                                            <div className="flex items-start justify-between gap-1 mb-1">
+                                                                <div className="min-w-0 flex-1">
+                                                                    <div className="flex items-center gap-1 flex-wrap">
+                                                                        <h5
+                                                                            onClick={() => plan && setSelectedSlot({ plan, date: parseISO(apt.date) })}
+                                                                            className="font-black text-[11px] uppercase truncate cursor-pointer hover:text-indigo-600 leading-tight"
+                                                                            title={apt.patient?.name}
+                                                                        >
+                                                                            {apt.patient?.name}
+                                                                        </h5>
+                                                                        {isEval && (
+                                                                            <span className="bg-amber-500 text-white text-[7px] font-black px-1 rounded uppercase">Aval</span>
+                                                                        )}
+                                                                        {(apt.patient?.is_sus || apt.is_sus || plan?.is_sus) && (
+                                                                            <span className="bg-blue-600 text-white text-[7px] font-black px-1 rounded shrink-0">SUS</span>
+                                                                        )}
+                                                                    </div>
+                                                                    <p className="text-[9px] font-bold text-slate-400 uppercase tracking-tight truncate mt-0.5">
+                                                                        {apt.doctor?.name?.split(' ')[0] || plan?.doctor?.name?.split(' ')[0] || 'Geral'}
+                                                                    </p>
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="flex items-center justify-between pt-1 border-t border-slate-100 mt-1">
+                                                                <span className="text-[8px] font-bold opacity-70">
+                                                                    {format(parseISO(apt.date), 'HH:mm')}
+                                                                </span>
+
+                                                                <div className="flex items-center gap-1">
+                                                                    <button
+                                                                        onClick={() => handleRecordAttendance(plan?.id || apt.treatment_plan_id || '', parseISO(apt.date), status === 'attended' ? null : 'attended')}
+                                                                        className={`p-1 rounded text-[8px] transition-all ${
+                                                                            status === 'attended' ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                                                                        }`}
+                                                                        title="Marcar Presença"
+                                                                    >
+                                                                        <CheckCircle2 size={10} />
+                                                                    </button>
+                                                                    <button
+                                                                        onClick={() => handleRecordAttendance(plan?.id || apt.treatment_plan_id || '', parseISO(apt.date), status === 'missed' ? null : 'missed')}
+                                                                        className={`p-1 rounded text-[8px] transition-all ${
+                                                                            status === 'missed' ? 'bg-rose-600 text-white' : 'bg-rose-100 text-rose-700 hover:bg-rose-200'
+                                                                        }`}
+                                                                        title="Marcar Falta"
+                                                                    >
+                                                                        <XCircle size={10} />
+                                                                    </button>
+                                                                    <button
+                                                                        onClick={() => handleRecordAttendance(plan?.id || apt.treatment_plan_id || '', parseISO(apt.date), status === 'justified' ? null : 'justified')}
+                                                                        className={`p-1 rounded text-[8px] transition-all ${
+                                                                            status === 'justified' ? 'bg-amber-600 text-white' : 'bg-amber-100 text-amber-700 hover:bg-amber-200'
+                                                                        }`}
+                                                                        title="Marcar Justificado"
+                                                                    >
+                                                                        <AlertCircle size={10} />
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+
+                                            {/* Quick Add Button per Cell */}
+                                            {isWorkingDay && (
+                                                <button
+                                                    onClick={() => handleOpenNewAppointmentSlot(dayFormatted, slotTime)}
+                                                    className="w-full py-1.5 px-2 bg-indigo-50/60 hover:bg-indigo-600 text-indigo-600 hover:text-white rounded-xl text-[9px] font-black uppercase tracking-wider transition-all border border-indigo-100 flex items-center justify-center gap-1 group/btn opacity-80 hover:opacity-100"
+                                                >
+                                                    <Plus size={11} strokeWidth={3} />
+                                                    <span>+ Agendar</span>
+                                                </button>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        );
+                    })}
+                </div>
             </div>
         );
     };
 
 
     return (
-        <div className="max-w-7xl mx-auto pb-32 px-4">
-            {/* Header */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-xl shadow-slate-200/50">
-                <div className="flex flex-col">
-                    <div className="flex items-center gap-3">
-                        <h1 className="text-4xl font-black text-slate-800 tracking-tight">Gestão de Sessões <span className="text-[10px] text-slate-300 font-normal">v3.0.1</span></h1>
-                        <div className="bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest">Therapy Core</div>
-                    </div>
-                    <p className="text-slate-400 font-bold mt-1 uppercase text-[10px] tracking-[0.2em]">Controle de Planos e Atendimentos</p>
+        <div className="max-w-7xl mx-auto pb-28 px-2">
+            {/* Header Liquid Glass */}
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-5 glass-panel p-5 rounded-3xl relative overflow-hidden">
+                <div className="absolute -right-12 -top-12 w-44 h-44 rounded-full bg-gradient-to-br from-teal-400/15 to-indigo-400/15 blur-2xl pointer-events-none" />
+                {/* Left: Compact Title & Subtitle */}
+                <div className="flex flex-col relative z-10">
+                    <h1 className="text-xl md:text-2xl font-extrabold text-slate-900 tracking-tight">Sessões por Paciente</h1>
+                    <p className="text-slate-500 font-semibold uppercase text-[9.5px] tracking-[0.14em] mt-0.5">Controle de Presença, Créditos e Isenções</p>
                 </div>
 
-                <div className="flex items-center gap-4">
-                    <div className="flex bg-slate-100 p-1 rounded-xl">
-                        <button onClick={() => setView('weekly')} className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-widest transition-all ${view === 'weekly' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-400'}`}>
-                            <div className="flex items-center gap-2"><CalendarIcon size={14} /><span className="hidden sm:inline">Agenda</span></div>
+                {/* Right: View Toggles & Actions in Single Row */}
+                <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap relative z-10">
+                    <div className="flex glass-pill p-1 rounded-2xl shrink-0 gap-1">
+                        <button onClick={() => setView('grid')} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer lumen-tab-btn ${view === 'grid' ? 'bg-teal-600 text-white' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}>
+                            <div className="flex items-center gap-1.5"><Clock size={13} /><span className="hidden sm:inline">Grade</span></div>
                         </button>
-                        <button onClick={() => setView('calendar')} className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-widest transition-all ${view === 'calendar' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-400'}`}>
-                            <div className="flex items-center gap-2"><CalendarIcon size={14} /><span className="hidden sm:inline">Calendário</span></div>
+                        <button onClick={() => setView('weekly')} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer lumen-tab-btn ${view === 'weekly' ? 'lumen-tab-btn-active text-teal-700' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}>
+                            <div className="flex items-center gap-1.5"><CalendarIcon size={13} /><span className="hidden sm:inline">Agenda</span></div>
                         </button>
-                        <button onClick={() => setView('list')} className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-widest transition-all ${view === 'list' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-400'}`}>
-                            <div className="flex items-center gap-2"><Activity size={14} /><span className="hidden sm:inline">Lista</span></div>
+                        <button onClick={() => setView('calendar')} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer lumen-tab-btn ${view === 'calendar' ? 'lumen-tab-btn-active text-teal-700' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}>
+                            <div className="flex items-center gap-1.5"><CalendarDays size={13} /><span className="hidden sm:inline">Calendário</span></div>
+                        </button>
+                        <button onClick={() => setView('list')} className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer lumen-tab-btn ${view === 'list' ? 'lumen-tab-btn-active text-teal-700' : 'lumen-tab-btn-inactive text-slate-500 hover:text-slate-800'}`}>
+                            <div className="flex items-center gap-1.5"><Activity size={13} /><span className="hidden sm:inline">Lista</span></div>
                         </button>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                        {/* Reparar moved to settings */}
-                        <button onClick={() => generateMonthlyReport(appointments, currentDate)} className="bg-indigo-50 text-indigo-700 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-indigo-100 hover:bg-indigo-100 transition-all flex items-center gap-2">
-                            <Printer size={14} /><span className="hidden sm:inline">Relatório Geral</span>
-                        </button>
-                        <button onClick={() => setFinancialModalOpen(true)} className="bg-emerald-50 text-emerald-700 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-emerald-100 hover:bg-emerald-100 transition-all flex items-center gap-2">
-                            <CreditCard size={14} /><span className="hidden sm:inline">Financeiro</span>
-                        </button>
-                        {isAdmin && (
-                            <button
-                                onClick={async () => {
-                                    setConfirmModal({
-                                        isOpen: true,
-                                        planId: null,
-                                        action: 'bulk_exceeded',
-                                        title: 'Limpar Fantasmas (Ação Global)',
-                                        message: 'ATENÇÃO: Deseja remover TODOS os agendamentos que excedem o limite de TODOS os pacientes ativos na clínica? Esta ação não pode ser desfeita.'
-                                    });
-                                }}
-                                className="bg-rose-50 text-rose-700 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest border border-rose-100 hover:bg-rose-100 transition-all flex items-center gap-2"
-                                title="Limpar agendamentos 'fantasmas' (que excedem o limite do plano)"
-                            >
-                                <Trash2 size={14} />
-                                <span className="hidden sm:inline">Limpar Fantasmas</span>
-                            </button>
-                        )}
-                    </div>
+                    <button
+                        onClick={() => setIsAgendaConfigModalOpen(true)}
+                        className="p-2.5 bg-white/80 text-indigo-700 hover:bg-indigo-600 hover:text-white rounded-xl border border-slate-200/80 transition-all shadow-2xs group shrink-0 cursor-pointer"
+                        title="Configurar Horários e Capacidades da Grade por Profissional"
+                    >
+                        <Settings size={15} className="group-hover:rotate-90 transition-transform duration-300" />
+                    </button>
+
+                    <button onClick={() => generateMonthlyReport(appointments, currentDate)} className="bg-white/80 text-indigo-700 px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200/70 hover:bg-indigo-50 transition-all flex items-center gap-1.5 shrink-0 cursor-pointer">
+                        <Printer size={13} /><span className="hidden sm:inline">Relatório</span>
+                    </button>
+                    <button onClick={() => setFinancialModalOpen(true)} className="bg-emerald-50/90 text-emerald-700 px-3.5 py-2 rounded-xl text-xs font-bold border border-emerald-200/80 hover:bg-emerald-100 transition-all flex items-center gap-1.5 shrink-0 cursor-pointer shadow-2xs">
+                        <CreditCard size={13} /><span className="hidden sm:inline">Financeiro</span>
+                    </button>
                 </div>
             </div>
 
-            {/* Sub-Header / Filters - Sticky */}
-            <div className="sticky top-4 z-40 flex flex-col md:flex-row gap-4 mb-8 bg-slate-50/80 backdrop-blur-md p-4 rounded-[2.5rem] border border-slate-200 shadow-xl shadow-slate-200/20">
-                <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-2xl border border-slate-200 shadow-sm">
+            {/* Sub-Header / Filters - Sticky Liquid Glass */}
+            <div className="sticky top-2 z-40 flex flex-col md:flex-row items-center gap-3 mb-5 glass-panel p-3 rounded-2xl">
+                {/* Navigation Pill: Setas coladas à Data (Semana para Grade, Agenda e Lista) */}
+                <div className="flex items-center gap-1 bg-white px-1.5 py-1 rounded-xl border border-slate-200 shadow-sm shrink-0">
                     <button
-                        onClick={() => setCurrentDate(view === 'weekly' || view === 'list' ? subDays(currentDate, 7) : subMonths(currentDate, 1))}
-                        className="p-2 hover:bg-slate-50 text-slate-400 rounded-lg transition-colors"
-                        title={view === 'weekly' || view === 'list' ? 'Semana Anterior' : 'Mês Anterior'}
+                        onClick={() => setCurrentDate(view === 'calendar' ? subMonths(currentDate, 1) : subDays(currentDate, 7))}
+                        className="p-1.5 hover:bg-slate-100 text-slate-600 hover:text-indigo-600 rounded-lg transition-all active:scale-90 shrink-0"
+                        title={view === 'calendar' ? 'Mês Anterior' : 'Semana Anterior'}
                     >
-                        <ChevronLeft size={20} />
+                        <ChevronLeft size={16} strokeWidth={2.5} />
                     </button>
 
-                    <button
-                        onClick={() => setCurrentDate(new Date())}
-                        className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white font-black text-[11px] uppercase tracking-widest rounded-xl transition-all shadow-lg shadow-indigo-200 hover:bg-indigo-500 hover:scale-105 active:scale-95 disabled:opacity-50"
-                        disabled={isLoadingAppointments}
-                    >
-                        {isLoadingAppointments ? <RefreshCw size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                        {isLoadingAppointments ? 'Carregando...' : 'Hoje'}
-                    </button>
-
-                    <h2 className="text-sm font-black text-slate-800 uppercase tracking-tight min-w-[140px] text-center">
-                        {view === 'weekly' || view === 'list'
-                            ? `Semana de ${format(weekDays[0], 'dd/MM', { locale: ptBR })}`
-                            : format(currentDate, 'MMMM yyyy', { locale: ptBR })}
+                    <h2 className="text-xs font-black text-slate-800 uppercase tracking-tight w-[150px] text-center select-none truncate">
+                        {view === 'calendar'
+                            ? format(currentDate, 'MMMM yyyy', { locale: ptBR })
+                            : `Semana de ${format(weekDays[0], 'dd/MM', { locale: ptBR })}`}
                     </h2>
 
                     <button
-                        onClick={() => setCurrentDate(view === 'weekly' || view === 'list' ? addDays(currentDate, 7) : addMonths(currentDate, 1))}
-                        className="p-2 hover:bg-slate-50 text-slate-400 rounded-lg transition-colors"
-                        title={view === 'weekly' || view === 'list' ? 'Próxima Semana' : 'Próximo Mês'}
+                        onClick={() => setCurrentDate(view === 'calendar' ? addMonths(currentDate, 1) : addDays(currentDate, 7))}
+                        className="p-1.5 hover:bg-slate-100 text-slate-600 hover:text-indigo-600 rounded-xl transition-all active:scale-90 shrink-0"
+                        title={view === 'calendar' ? 'Próximo Mês' : 'Próxima Semana'}
                     >
-                        <ChevronRight size={20} />
+                        <ChevronRight size={16} strokeWidth={2.5} />
                     </button>
                 </div>
 
-                <div className="flex gap-2 min-w-[240px]">
-                    <SearchableSelect
-                        value={selectedDoctorId}
-                        onChange={(val) => {
-                            setSelectedDoctorId(val);
-                            localStorage.setItem('agenda_doctor_filter', val);
+                {/* Independent HOJE Button (Compact Height) */}
+                <button
+                    onClick={() => setCurrentDate(new Date())}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 text-white font-black text-[10px] uppercase tracking-widest rounded-xl transition-all shadow-[0_0_12px_rgba(99,102,241,0.22)] hover:bg-indigo-500 hover:scale-105 active:scale-95 shrink-0 cursor-pointer"
+                    title="Ir para a data de Hoje"
+                >
+                    <RefreshCw size={12} className={isLoadingAppointments ? 'animate-spin' : ''} />
+                    <span>Hoje</span>
+                </button>
+
+                <div className="flex gap-2 min-w-[220px]">
+                    <MultiSearchableSelect
+                        selectedValues={selectedDoctorIds}
+                        onChange={(newValues) => {
+                            setSelectedDoctorIds(newValues);
+                            localStorage.setItem('agenda_doctor_filter', JSON.stringify(newValues));
                         }}
-                        placeholder="Médico (Todos)"
-                        options={[
-                            { value: 'all', label: 'Todos os Médicos' },
-                            ...uniqueDoctors.map(doc => ({ value: doc.id, label: doc.name }))
-                        ]}
+                        placeholder="Profissionais (Todos)"
+                        options={uniqueDoctors.map(doc => ({ value: doc.id, label: doc.name }))}
+                        allOptionValue="all"
+                        allOptionLabel="Todos os Médicos"
                     />
                 </div>
 
-
-
-                <div className="relative flex-1">
-                    <Search className="absolute left-6 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
+                <div className="relative flex-1 w-full">
+                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
                     <input
                         type="text"
                         placeholder="Buscar paciente ou CPF..."
-                        className="w-full pl-14 pr-6 py-4 bg-white border-2 border-slate-100 rounded-[2rem] focus:border-indigo-500 outline-none font-bold text-slate-700"
+                        className="w-full pl-11 pr-4 py-2 bg-white border-2 border-slate-100 rounded-xl focus:border-indigo-500 outline-none font-bold text-xs text-slate-700 placeholder:text-slate-400"
                         value={searchTerm}
                         onChange={e => setSearchTerm(e.target.value)}
                     />
@@ -2619,12 +3056,13 @@ const SessionManagement: React.FC = () => {
             </div>
 
             {/* Content Rendering */}
-            {view === 'weekly' ? renderWeeklyAgenda() : view === 'calendar' ? renderCalendar() : renderListView()}
+            {view === 'weekly' ? renderWeeklyAgenda() : view === 'calendar' ? renderCalendar() : view === 'grid' ? renderGrid() : renderListView()}
 
             {selectedSlot && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in" onClick={(e) => e.target === e.currentTarget && closeAllModals()}>
-                    <div ref={modalRef} className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95">
-                        <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                <Portal>
+                <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 glass-modal-backdrop lumen-backdrop-enter" onClick={(e) => e.target === e.currentTarget && closeAllModals()}>
+                    <div ref={modalRef} className="glass-modal lumen-modal-enter w-full max-w-lg rounded-3xl overflow-hidden max-h-[92vh] flex flex-col">
+                        <div className="p-5 flex items-center justify-between glass-modal-header shrink-0">
                             <div className="flex items-center gap-3">
                                 <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center">
                                     <User size={20} />
@@ -2665,15 +3103,11 @@ const SessionManagement: React.FC = () => {
                                         >
                                             SUS
                                         </button>
-                                        {selectedSlot.plan.patient?.is_blocked ? (
-                                            <span className="bg-rose-600 text-white px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-widest animate-pulse flex items-center gap-1">
-                                                <AlertCircle size={10} /> BLOQUEADO
-                                            </span>
-                                        ) : (selectedSlot.plan.patient?.unexcused_absences || 0) >= 2 ? (
-                                            <span className="bg-amber-100 text-amber-700 px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-widest flex items-center gap-1 border border-amber-200">
-                                                <AlertCircle size={10} /> LIMITE DE FALTAS
-                                            </span>
-                                        ) : null}
+                                        {specialtyAbsenceCount >= 2 ? (
+                                             <span className="bg-rose-600 text-white px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-widest animate-pulse flex items-center gap-1">
+                                                 <AlertCircle size={10} /> BLOQUEADO
+                                             </span>
+                                         ) : null}
                                     </div>
                                     <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{format(selectedSlot.date, "EEEE, dd 'de' MMMM", { locale: ptBR })}</p>
                                 </div>
@@ -2698,16 +3132,16 @@ const SessionManagement: React.FC = () => {
                             })()}
                             <button onClick={closeModal} className="p-2 text-slate-300 hover:text-rose-500"><X size={20} /></button>
                         </div>
-                        {selectedSlot.plan.patient?.is_blocked && (
+                        {specialtyAbsenceCount >= 2 && (
                             <div className="mx-6 mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-100 flex items-start gap-3 animate-in slide-in-from-top-2">
                                 <div className="p-2 bg-rose-100 text-rose-600 rounded-xl">
                                     <AlertCircle size={18} />
                                 </div>
                                 <div className="flex-1">
-                                    <h4 className="font-black text-rose-900 text-[10px] uppercase tracking-wider">Paciente Bloqueado</h4>
-                                    <p className="text-rose-700 text-[9px] font-medium leading-tight mt-0.5">
-                                        Atingiu o limite de faltas e está bloqueado para novos agendamentos e atendimentos.
-                                    </p>
+                                     <h4 className="font-black text-rose-900 text-[10px] uppercase tracking-wider">Paciente Bloqueado</h4>
+                                     <p className="text-rose-700 text-[9px] font-medium leading-tight mt-0.5">
+                                        Atingiu o limite de faltas e está bloqueado para novos agendamentos e atendimentos nesta especialidade.
+                                     </p>
                                 </div>
                             </div>
                         )}
@@ -2803,7 +3237,7 @@ const SessionManagement: React.FC = () => {
                             </div>
                         ) : (
                             <>
-                                <div className="p-6 space-y-6">
+                                <div className="p-5 space-y-4 overflow-y-auto custom-scrollbar flex-1">
                                     {/* Attendance Section */}
                                     <div className="space-y-2">
                                         <div className="flex items-center justify-between">
@@ -2894,161 +3328,214 @@ const SessionManagement: React.FC = () => {
 
                                     <div className="w-full h-px bg-slate-100"></div>
 
-                                    {/* Payment Section - Wallet Overhaul */}
+                                    {/* Payment & Exemption Section — Carteira Intuitiva (R$ 15/sessão) */}
                                     <div className="flex flex-col gap-3">
                                         {(() => {
                                             const apt = appointments.find(a => a.treatment_plan_id === selectedSlot.plan.id && isSameDay(parseISO(a.date), selectedSlot.date));
                                             const isEvaluation = apt?.type === 'Avaliação';
+                                            const isExempt = selectedSlot.plan.is_paying === false;
+                                            const currentExemptionReason = extractExemptionReason(selectedSlot.plan.notes, selectedSlot.plan.is_sus);
                                             const allocated = apt?.allocations?.reduce((sum: number, a: any) => sum + (a.amount || 0), 0) || 0;
-
-                                            // The "Wallet Balance" is the sum of all payments minus the cost of all ATTENDED non-evaluation sessions.
-                                            // We already have `calculateBalance` defined!
+                                            const unitPrice = selectedSlot.plan.price_per_session && selectedSlot.plan.price_per_session > 0
+                                                ? selectedSlot.plan.price_per_session
+                                                : (Number(sessionPrice) > 0 ? Number(sessionPrice) : DEFAULT_SESSION_PRICE);
                                             const walletBalance = calculateBalance(selectedSlot.plan);
-                                            const currentSessionPrice = Number(sessionPrice) || 0;
-                                            const isFullyPaid = allocated >= currentSessionPrice && currentSessionPrice > 0;
-                                            const isPartiallyPaid = allocated > 0 && allocated < currentSessionPrice;
-
-                                            // Is it using credits from the wallet right now?
-                                            // If it's not attended yet, the allocated amount IS the credit reserved for it.
+                                            const sessionsBalance = unitPrice > 0 ? Math.round(walletBalance / unitPrice) : 0;
+                                            const isFullyPaid = allocated >= unitPrice - 0.01 && unitPrice > 0;
 
                                             return (
-                                                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 flex flex-col gap-4">
-                                                    <div className="flex items-center justify-between">
+                                                <div className="bg-slate-50/85 p-4 rounded-2xl border border-slate-200/70 flex flex-col gap-3.5">
+                                                    {/* Cabeçalho + Seletor Pagante vs Isento */}
+                                                    <div className="flex items-center justify-between gap-2">
                                                         <div className="flex items-center gap-2">
-                                                            <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center">
-                                                                <CreditCard size={14} />
+                                                            <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${isExempt ? 'bg-blue-100 text-blue-600' : 'bg-emerald-100 text-emerald-600'}`}>
+                                                                {isExempt ? <ShieldCheck size={15} /> : <CreditCard size={15} />}
                                                             </div>
                                                             <div>
-                                                                <h4 className="text-[10px] font-black text-slate-900 uppercase tracking-widest">Carteira do Paciente</h4>
-                                                                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wide">Saldo e Créditos</p>
-                                                            </div>
-                                                        </div>
-                                                        <div className="text-right">
-                                                            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-0.5">Saldo Atual</p>
-                                                            <p className={`text-lg font-black leading-none ${walletBalance > 0 ? 'text-emerald-600' : walletBalance < 0 ? 'text-rose-600' : 'text-slate-700'}`}>
-                                                                R$ {walletBalance.toFixed(2).replace('.', ',')}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-
-                                                    <div className="flex gap-4 items-center">
-                                                        <div className="flex-1 space-y-1">
-                                                            <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Custo desta Sessão</label>
-                                                            <div className="relative">
-                                                                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">R$</span>
-                                                                <input
-                                                                    type="number"
-                                                                    className="w-full pl-7 pr-2 py-2 bg-white border border-slate-200 rounded-lg outline-none font-bold text-sm text-slate-700 focus:border-indigo-500 transition-colors"
-                                                                    placeholder="0,00"
-                                                                    value={sessionPrice}
-                                                                    onChange={e => setSessionPrice(e.target.value)}
-                                                                />
+                                                                <h4 className="text-[10px] font-extrabold text-slate-900 uppercase tracking-wider">Financeiro da Sessão</h4>
+                                                                <p className="text-[9px] font-semibold text-slate-400">
+                                                                    {isExempt ? `Isento (${currentExemptionReason || 'Benefício/SUS'})` : `Taxa padrão R$ ${unitPrice}/sessão`}
+                                                                </p>
                                                             </div>
                                                         </div>
 
-                                                        <div className="flex-1">
-                                                            <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest block mb-1">Status da Sessão</label>
-                                                            {isEvaluation ? (
-                                                                <div className="bg-emerald-50 text-emerald-600 p-2 rounded-lg flex items-center justify-center gap-1 border border-emerald-100 shadow-sm">
-                                                                    <CheckCircle2 size={14} />
-                                                                    <span className="text-[9px] font-black uppercase tracking-tight">Avaliação (Isenta)</span>
-                                                                </div>
-                                                            ) : isFullyPaid ? (
-                                                                <div className="bg-emerald-50 text-emerald-600 p-2 rounded-lg flex items-center justify-center gap-1 border border-emerald-100 shadow-sm">
-                                                                    <CheckCircle2 size={14} />
-                                                                    <span className="text-[9px] font-black uppercase tracking-tight">Paga (Tem Crédito)</span>
-                                                                </div>
-                                                            ) : isPartiallyPaid ? (
-                                                                <div className="bg-amber-50 text-amber-600 p-2 rounded-lg flex flex-col items-center justify-center gap-0.5 border border-amber-100 shadow-sm">
-                                                                    <span className="text-[9px] font-black uppercase tracking-tight">Parcial (R${allocated})</span>
-                                                                    <span className="text-[8px] font-bold uppercase opacity-80">Falta R${(currentSessionPrice - allocated).toFixed(2)}</span>
-                                                                </div>
-                                                            ) : (
-                                                                <div className="bg-slate-100 text-slate-500 p-2 rounded-lg flex flex-col items-center justify-center gap-0.5 border border-slate-200">
-                                                                    <span className="text-[9px] font-black uppercase tracking-tight">Pendente</span>
-                                                                    <span className="text-[8px] font-bold uppercase opacity-80">Sem Crédito</span>
-                                                                </div>
-                                                            )}
+                                                        <div className="flex bg-white p-0.5 rounded-xl border border-slate-200/80">
+                                                            <button
+                                                                type="button"
+                                                                disabled={actionLoading}
+                                                                onClick={() => handleUpdateBillingProfile(selectedSlot.plan.id, true, null)}
+                                                                className={`px-2.5 py-1 rounded-lg text-[9.5px] font-bold uppercase transition-all cursor-pointer ${!isExempt ? 'bg-emerald-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}
+                                                            >
+                                                                Pagante
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                disabled={actionLoading}
+                                                                onClick={() => handleUpdateBillingProfile(selectedSlot.plan.id, false, currentExemptionReason || 'Bolsa Família')}
+                                                                className={`px-2.5 py-1 rounded-lg text-[9.5px] font-bold uppercase transition-all cursor-pointer ${isExempt ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-800'}`}
+                                                            >
+                                                                Isento
+                                                            </button>
                                                         </div>
                                                     </div>
 
-                                                    <div className="pt-2 border-t border-slate-200/60 mt-1">
-                                                        <details className="group">
-                                                            <summary className="flex items-center justify-center gap-1.5 cursor-pointer list-none text-[10px] font-black uppercase tracking-widest text-indigo-600 hover:text-indigo-700 mx-auto w-max group-open:mb-4 transition-all">
-                                                                <Plus size={14} className="group-open:rotate-45 transition-transform" />
-                                                                Adicionar Fundos na Carteira
-                                                            </summary>
-
-                                                            <div className="flex items-end gap-3 p-3 bg-white rounded-xl border border-indigo-100 shadow-sm animate-in slide-in-from-top-2">
-                                                                <div className="flex-1 space-y-1.5">
-                                                                    <label className="text-[9px] font-black text-indigo-900/40 uppercase tracking-widest block">Receber Valor</label>
-                                                                    <div className="relative">
-                                                                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-indigo-300 font-bold text-xs">R$</span>
-                                                                        <input
-                                                                            type="number"
-                                                                            className="w-full pl-7 pr-2 py-2.5 bg-indigo-50/50 border border-indigo-100 rounded-lg outline-none font-black text-sm text-indigo-900 placeholder:text-indigo-300"
-                                                                            placeholder="Ex: 150,00"
-                                                                            value={paymentAmount}
-                                                                            onChange={e => setPaymentAmount(e.target.value)}
-                                                                        />
-                                                                    </div>
+                                                    {isExempt ? (
+                                                        <div className="bg-blue-50/80 border border-blue-200/70 rounded-xl p-3 space-y-2">
+                                                            <p className="text-[9.5px] font-bold text-blue-800 uppercase tracking-wider">Motivo da Isenção (Sem cobrança):</p>
+                                                            <div className="flex flex-wrap gap-1.5">
+                                                                {EXEMPTION_REASONS.map(reason => (
+                                                                    <button
+                                                                        key={reason}
+                                                                        type="button"
+                                                                        disabled={actionLoading}
+                                                                        onClick={() => handleUpdateBillingProfile(selectedSlot.plan.id, false, reason)}
+                                                                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                                                                            currentExemptionReason === reason
+                                                                                ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                                                                                : 'bg-white text-blue-700 border-blue-200 hover:bg-blue-100/70'
+                                                                        }`}
+                                                                    >
+                                                                        {reason}
+                                                                    </button>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        <>
+                                                            {/* Card de Saldo em Reais e em Sessões */}
+                                                            <div className="grid grid-cols-2 gap-2.5">
+                                                                <div className="bg-white p-2.5 rounded-xl border border-slate-200/70">
+                                                                    <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Saldo do Paciente</p>
+                                                                    <p className={`text-base font-extrabold leading-tight mt-0.5 ${walletBalance > 0.01 ? 'text-teal-600' : walletBalance < -0.01 ? 'text-rose-600' : 'text-slate-800'}`}>
+                                                                        {walletBalance > 0.01 ? '+' : ''}R$ {walletBalance.toFixed(2).replace('.', ',')}
+                                                                    </p>
+                                                                    <p className="text-[9px] font-semibold text-slate-500 mt-0.5">
+                                                                        {walletBalance > 0.01
+                                                                            ? `Crédito de ${sessionsBalance} ${sessionsBalance === 1 ? 'sessão' : 'sessões'}`
+                                                                            : walletBalance < -0.01
+                                                                                ? `Deve ${Math.abs(sessionsBalance)} ${Math.abs(sessionsBalance) === 1 ? 'sessão' : 'sessões'}`
+                                                                                : 'Em dia'}
+                                                                    </p>
                                                                 </div>
 
-                                                                <div className="flex-1 space-y-1.5 flex flex-col">
-                                                                    <label className="text-[9px] font-black text-indigo-900/40 uppercase tracking-widest block opacity-0 select-none">Forma</label>
-                                                                    <div className="flex bg-slate-100 p-1 rounded-lg h-[42px]">
-                                                                        {['pix', 'credito', 'debito'].map(m => (
-                                                                            <button key={m} onClick={() => setPaymentMethod(m as any)} className={`flex-1 rounded text-[9px] font-black uppercase transition-all ${paymentMethod === m ? 'bg-white text-indigo-600 shadow-sm border border-slate-200' : 'text-slate-400 hover:text-slate-600'}`}>
-                                                                                {m === 'credito' ? 'Créd.' : m === 'debito' ? 'Déb.' : 'Pix'}
+                                                                <div className="bg-white p-2.5 rounded-xl border border-slate-200/70 flex flex-col justify-between">
+                                                                    <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Esta Sessão</p>
+                                                                    {isEvaluation ? (
+                                                                        <span className="mt-1 inline-flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-bold uppercase">
+                                                                            <CheckCircle2 size={12} /> Avaliação (Isenta)
+                                                                        </span>
+                                                                    ) : isFullyPaid ? (
+                                                                        <span className="mt-1 inline-flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-bold uppercase">
+                                                                            <CheckCircle2 size={12} /> Coberta (Paga)
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span className="mt-1 inline-flex items-center justify-center gap-1 py-1 px-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 text-[9.5px] font-bold uppercase">
+                                                                            <AlertCircle size={12} /> Pendente (R$ {unitPrice})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+
+                                                            {/* Pagamento Rápido em 1 clique */}
+                                                            <div className="bg-white p-3 rounded-xl border border-slate-200/80 space-y-2.5">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-600">Lançar Pagamento Rápido</span>
+                                                                    <div className="flex bg-slate-100 p-0.5 rounded-lg">
+                                                                        {(['pix', 'dinheiro', 'credito', 'debito'] as const).map(m => (
+                                                                            <button
+                                                                                key={m}
+                                                                                type="button"
+                                                                                onClick={() => setPaymentMethod(m as any)}
+                                                                                className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase transition-all cursor-pointer ${paymentMethod === m ? 'bg-white text-teal-700 shadow-2xs' : 'text-slate-400 hover:text-slate-700'}`}
+                                                                            >
+                                                                                {m === 'credito' ? 'Créd.' : m === 'debito' ? 'Déb.' : m === 'dinheiro' ? 'Din.' : 'Pix'}
                                                                             </button>
                                                                         ))}
                                                                     </div>
                                                                 </div>
 
-                                                                <button
-                                                                    onClick={() => handleRecordPayment(selectedSlot.plan.id)}
-                                                                    disabled={!paymentAmount || Number(paymentAmount) <= 0 || actionLoading}
-                                                                    className="h-[42px] px-4 rounded-lg bg-indigo-600 text-white font-black text-[10px] uppercase tracking-widest hover:bg-indigo-700 shadow-md shadow-indigo-200 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                                                                >
-                                                                    Depositar
-                                                                </button>
-                                                            </div>
-                                                        </details>
-                                                    </div>
-
-                                                    {/* Payment History */}
-                                                    {selectedSlot.plan.payments && selectedSlot.plan.payments.length > 0 && (
-                                                        <div className="pt-2 border-t border-slate-200/60">
-                                                            <details className="group">
-                                                                <summary className="flex items-center justify-center gap-1.5 cursor-pointer list-none text-[9px] font-black uppercase tracking-widest text-slate-400 hover:text-slate-600 mx-auto w-max group-open:mb-3 transition-all">
-                                                                    <div className="w-4 flex items-center justify-center">
-                                                                        <ChevronLeft size={12} className="group-open:-rotate-90 transition-transform" />
-                                                                    </div>
-                                                                    Histórico de Entradas
-                                                                </summary>
-                                                                <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1 animate-in slide-in-from-top-2">
-                                                                    {[...selectedSlot.plan.payments].sort((a, b) => new Date(b.created_at || '').getTime() - new Date(a.created_at || '').getTime()).map((p: any) => (
-                                                                        <div key={p.id} className="flex items-center justify-between p-2 bg-white rounded-lg border border-slate-100 shadow-sm group/item">
-                                                                            <div className="flex flex-col">
-                                                                                <span className="text-[10px] font-black text-slate-700">R$ {Number(p.amount).toFixed(2).replace('.', ',')}</span>
-                                                                                <span className="text-[8px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1">
-                                                                                    {p.payment_date ? format(parseISO(p.payment_date), 'dd/MM/yyyy') : 'Data não informada'} •
-                                                                                    <span className="text-indigo-500">{p.payment_method}</span>
-                                                                                </span>
-                                                                            </div>
+                                                                <div className="grid grid-cols-4 gap-1.5">
+                                                                    {[
+                                                                        { qty: 1, label: '1 sessão' },
+                                                                        { qty: 2, label: '2 sessões' },
+                                                                        { qty: 3, label: '3 sessões' },
+                                                                        { qty: 4, label: '4 / Mês' }
+                                                                    ].map(opt => {
+                                                                        const val = opt.qty * unitPrice;
+                                                                        return (
                                                                             <button
-                                                                                onClick={() => handleDeletePayment(p.id, selectedSlot.plan.id)}
+                                                                                key={opt.qty}
+                                                                                type="button"
                                                                                 disabled={actionLoading}
-                                                                                title="Excluir Entrada"
-                                                                                className="w-6 h-6 rounded-md bg-rose-50 text-rose-400 flex items-center justify-center hover:bg-rose-500 hover:text-white transition-all opacity-0 group-hover/item:opacity-100 disabled:opacity-50"
+                                                                                onClick={() => handleRecordPayment(selectedSlot.plan.id, val)}
+                                                                                className="py-2 px-1.5 rounded-xl bg-teal-50/90 hover:bg-teal-600 text-teal-800 hover:text-white border border-teal-200/80 transition-all cursor-pointer disabled:opacity-50 flex flex-col items-center justify-center active:scale-95"
                                                                             >
-                                                                                <Trash2 size={12} strokeWidth={3} />
+                                                                                <span className="text-[11px] font-extrabold leading-none">R$ {val}</span>
+                                                                                <span className="text-[8.5px] font-semibold opacity-80 mt-0.5">{opt.label}</span>
                                                                             </button>
-                                                                        </div>
-                                                                    ))}
+                                                                        );
+                                                                    })}
                                                                 </div>
-                                                            </details>
-                                                        </div>
+
+                                                                {/* Outro valor manual */}
+                                                                <div className="flex items-center gap-2 pt-1">
+                                                                    <div className="relative flex-1">
+                                                                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">R$</span>
+                                                                        <input
+                                                                            type="number"
+                                                                            className="w-full pl-8 pr-2 py-1.5 bg-white border border-slate-200 rounded-lg outline-none font-bold text-xs text-slate-700 focus:border-teal-500"
+                                                                            placeholder="Outro valor..."
+                                                                            value={paymentAmount}
+                                                                            onChange={e => setPaymentAmount(e.target.value)}
+                                                                        />
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleRecordPayment(selectedSlot.plan.id)}
+                                                                        disabled={!paymentAmount || Number(paymentAmount) <= 0 || actionLoading}
+                                                                        className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-teal-600 text-white font-bold text-[10px] uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer"
+                                                                    >
+                                                                        Lançar
+                                                                    </button>
+                                                                </div>
+
+                                                                <p className="text-[9px] text-slate-400 leading-snug">
+                                                                    Faltas (com ou sem justificativa) não descontam crédito — o valor pago transfere automaticamente para a próxima sessão.
+                                                                </p>
+                                                            </div>
+
+                                                            {/* Histórico de Entradas */}
+                                                            {selectedSlot.plan.payments && selectedSlot.plan.payments.length > 0 && (
+                                                                <div className="pt-1 border-t border-slate-200/60">
+                                                                    <details className="group">
+                                                                        <summary className="flex items-center justify-center gap-1.5 cursor-pointer list-none text-[9.5px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-600 mx-auto w-max group-open:mb-2 transition-all">
+                                                                            <ChevronLeft size={12} className="group-open:-rotate-90 transition-transform" />
+                                                                            Histórico de Pagamentos ({selectedSlot.plan.payments.length})
+                                                                        </summary>
+                                                                        <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                                                                            {[...selectedSlot.plan.payments].sort((a, b) => new Date(b.created_at || '').getTime() - new Date(a.created_at || '').getTime()).map((p: any) => (
+                                                                                <div key={p.id} className="flex items-center justify-between p-2 bg-white rounded-lg border border-slate-200/60 group/item">
+                                                                                    <div className="flex flex-col">
+                                                                                        <span className="text-[10.5px] font-extrabold text-slate-700">R$ {Number(p.amount).toFixed(2).replace('.', ',')}</span>
+                                                                                        <span className="text-[8.5px] font-semibold text-slate-400 uppercase">
+                                                                                            {p.payment_date ? format(parseISO(p.payment_date), 'dd/MM/yyyy') : 'Sem data'} • <span className="text-teal-600">{p.payment_method}</span>
+                                                                                        </span>
+                                                                                    </div>
+                                                                                    <button
+                                                                                        onClick={() => handleDeletePayment(p.id, selectedSlot.plan.id)}
+                                                                                        disabled={actionLoading}
+                                                                                        title="Excluir Entrada"
+                                                                                        className="w-6 h-6 rounded-md bg-rose-50 text-rose-400 flex items-center justify-center hover:bg-rose-500 hover:text-white transition-all cursor-pointer disabled:opacity-50"
+                                                                                    >
+                                                                                        <Trash2 size={11} />
+                                                                                    </button>
+                                                                                </div>
+                                                                            ))}
+                                                                        </div>
+                                                                    </details>
+                                                                </div>
+                                                            )}
+                                                        </>
                                                     )}
                                                 </div>
                                             );
@@ -3056,15 +3543,16 @@ const SessionManagement: React.FC = () => {
                                     </div>
                                 </div>
 
-                                <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-center">
-                                    <button className="px-5 py-2.5 bg-white border border-slate-200 rounded-xl text-slate-600 font-black text-[10px] uppercase hover:bg-slate-50 flex items-center gap-2" onClick={() => generateSessionControlPDF({ patientName: selectedSlot.plan.patient?.name || '', patientCpf: selectedSlot.plan.patient?.cpf, specialty: selectedSlot.plan.specialty?.name || '', doctorName: selectedSlot.plan.doctor?.name || 'Geral', month: startOfMonth(selectedSlot.date), scheduleDays: selectedSlot.plan.schedule_days || [] })}>
-                                        <FileText size={14} />Gerar Controle
+                                <div className="p-3.5 bg-white/75 border-t border-slate-200/60 flex justify-center shrink-0">
+                                    <button className="px-5 py-2 bg-white border border-slate-200 rounded-xl text-slate-600 font-bold text-[10px] uppercase tracking-wider hover:bg-slate-50 flex items-center gap-2 cursor-pointer" onClick={() => generateSessionControlPDF({ patientName: selectedSlot.plan.patient?.name || '', patientCpf: selectedSlot.plan.patient?.cpf, specialty: selectedSlot.plan.specialty?.name || '', doctorName: selectedSlot.plan.doctor?.name || 'Geral', month: startOfMonth(selectedSlot.date), scheduleDays: selectedSlot.plan.schedule_days || [] })}>
+                                        <FileText size={13} />Gerar Controle
                                     </button>
                                 </div>
                             </>
                         )}
                     </div>
                 </div>
+                </Portal>
             )
             }
 
@@ -3079,12 +3567,13 @@ const SessionManagement: React.FC = () => {
                             confirmModal.action === 'delete_appointment' && confirmModal.planId && confirmModal.aptDate ? () => handleDeleteAppointment(confirmModal.planId!, confirmModal.aptDate!) :
                                 confirmModal.action === 'cancel_plan_sessions' && confirmModal.planId && confirmModal.aptDate ? () => handleCancelFutureSessions(confirmModal.planId!, confirmModal.aptDate!) :
                                     confirmModal.action === 'bulk_cancel' ? handleBulkCancelPlanSessions :
-                                        executeDeletePlan
+                                        confirmModal.action === 'bulk_delete' ? handleBulkDeleteAppointments :
+                                            executeDeletePlan
                 }
                 title={confirmModal.title || "Confirmar Ação"}
                 message={confirmModal.message || "Tem certeza?!"}
                 type={confirmModal.action === 'discharge' ? 'info' : confirmModal.action === 'reactivate_plan' ? 'info' : confirmModal.action === 'bulk_exceeded' ? 'warning' : 'danger'}
-                confirmText={confirmModal.action === 'discharge' ? 'Dar Alta' : confirmModal.action === 'reactivate_plan' ? 'Reativar' : 'Confirmar'}
+                confirmText={confirmModal.action === 'discharge' ? 'Dar Alta' : confirmModal.action === 'reactivate_plan' ? 'Reativar' : confirmModal.action === 'bulk_delete' ? 'Excluir Todos' : 'Confirmar'}
                 onBackdropClick={closeAllModals}
             />
             {
@@ -3106,9 +3595,9 @@ const SessionManagement: React.FC = () => {
             }
 
             {isHistoryModalOpen && (
-                <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in" onClick={closeAllModals}>
-                    <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
-                        <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+                <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 glass-modal-backdrop animate-in fade-in" onClick={closeAllModals}>
+                    <div className="glass-modal w-full max-w-2xl rounded-3xl overflow-hidden animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
+                        <div className="p-6 glass-modal-header flex items-center justify-between">
                             <div className="flex items-center gap-3">
                                 <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center">
                                     <HistoryIcon size={20} />
@@ -3194,6 +3683,18 @@ const SessionManagement: React.FC = () => {
                                     <button onClick={() => handleBulkAttendance(allJustified ? null : 'justified')} className={`px-4 py-2 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all ${allJustified ? 'bg-amber-500 shadow-lg shadow-amber-500/50 scale-105' : 'bg-amber-600/50 hover:bg-amber-500'}`}>Justificar</button>
                                     <div className="h-6 w-px bg-slate-700 mx-1" />
                                     <button onClick={() => setConfirmModal({ isOpen: true, planId: null, action: 'bulk_cancel', title: 'Cancelar Sessões em Massa', message: 'Deseja realmente cancelar todos os ' + selectedApts.length + ' agendamentos selecionados de uma vez?' })} className="px-4 py-2 bg-slate-800/80 hover:bg-rose-600 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all text-slate-300 hover:text-white">Cancelar</button>
+                                    <button
+                                        onClick={() => setConfirmModal({
+                                            isOpen: true,
+                                            planId: null,
+                                            action: 'bulk_delete',
+                                            title: 'Excluir Agendamentos em Massa',
+                                            message: `Deseja realmente excluir todos os ${selectedApts.length} agendamentos selecionados? Esta ação irá remover os registros.`
+                                        })}
+                                        className="px-4 py-2 bg-rose-600/80 hover:bg-rose-600 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all text-white flex items-center gap-1.5 shadow-lg shadow-rose-600/30"
+                                    >
+                                        <Trash2 size={12} /> Excluir
+                                    </button>
                                 </>
                             );
                         })()}
@@ -3214,9 +3715,27 @@ const SessionManagement: React.FC = () => {
 
             {/* Bulk Reschedule Action Logic Injection */}
             {isBulkRescheduleModalOpen && (
-                <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in" onClick={closeAllModals}>
-                    <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
-                        <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 glass-modal-backdrop animate-in fade-in" onClick={closeAllModals}>
+                    <div
+                        className="glass-modal w-full max-w-md rounded-3xl overflow-hidden animate-in zoom-in-95"
+                        onClick={e => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                            if (e.key !== 'Enter' || e.defaultPrevented || !bulkRescheduleDate || actionLoading) return;
+                            if (e.currentTarget.querySelector('.glass-dropdown')) return;
+                            e.preventDefault();
+                            setActionLoading(true);
+                            const parsed = parseISO(bulkRescheduleDate);
+                            handleBulkRescheduleAction(selectedApts, parsed, appointments, plans, addToast).then(success => {
+                                setActionLoading(false);
+                                if (success) {
+                                    setSelectedApts([]);
+                                    closeAllModals();
+                                    fetchAppointments();
+                                }
+                            });
+                        }}
+                    >
+                        <div className="p-6 glass-modal-header flex items-center justify-between">
                             <h3 className="text-lg font-black text-slate-900 uppercase">Reagendar em Massa</h3>
                             <button onClick={closeAllModals} className="p-2 text-slate-300 hover:text-rose-500"><X size={20} /></button>
                         </div>
@@ -3249,7 +3768,7 @@ const SessionManagement: React.FC = () => {
                                         }
                                     });
                                 }}
-                                className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-200 disabled:opacity-50"
+                                className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-[0_0_14px_rgba(99,102,241,0.28)] disabled:opacity-50 cursor-pointer"
                             >
                                 {actionLoading ? 'Processando...' : 'Reagendar Todos'}
                             </button>
@@ -3262,9 +3781,17 @@ const SessionManagement: React.FC = () => {
 
             {
                 isBlockingModalOpen && (
-                    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in" onClick={closeAllModals}>
-                        <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl overflow-hidden animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
-                            <div className="p-6 border-b border-slate-100 flex items-center justify-between">
+                    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 glass-modal-backdrop animate-in fade-in" onClick={closeAllModals}>
+                        <div
+                            className="glass-modal w-full max-w-md rounded-3xl overflow-hidden animate-in zoom-in-95"
+                            onClick={e => e.stopPropagation()}
+                            onKeyDown={(e) => {
+                                if (e.key !== 'Enter' || e.defaultPrevented) return;
+                                e.preventDefault();
+                                handleBlockDate();
+                            }}
+                        >
+                            <div className="p-6 glass-modal-header flex items-center justify-between">
                                 <h3 className="text-lg font-black text-slate-900 uppercase">Bloquear Data</h3>
                                 <button onClick={() => setIsBlockingModalOpen(false)} className="p-2 text-slate-300 hover:text-rose-500"><X size={20} /></button>
                             </div>
@@ -3277,6 +3804,7 @@ const SessionManagement: React.FC = () => {
                                     <label className="text-[10px] font-black uppercase text-slate-400 block mb-1">Motivo (Feriado, Indisponibilidade, etc.)</label>
                                     <input
                                         type="text"
+                                        autoFocus
                                         value={blockReason}
                                         onChange={e => setBlockReason(e.target.value)}
                                         placeholder="Ex: Feriado Municipal"
@@ -3286,13 +3814,21 @@ const SessionManagement: React.FC = () => {
                             </div>
                             <div className="p-6 bg-slate-50 flex justify-end gap-3">
                                 <button onClick={() => setIsBlockingModalOpen(false)} className="px-6 py-2 bg-white border border-slate-200 rounded-xl font-bold text-slate-600 hover:bg-slate-100 transition-all">Cancelar</button>
-                                <button onClick={handleBlockDate} className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-200">Confirmar</button>
+                                <button onClick={handleBlockDate} className="px-6 py-2 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-[0_0_14px_rgba(99,102,241,0.28)] cursor-pointer">Confirmar</button>
                             </div>
                         </div>
                     </div>
                 )
             }
-        </div >
+
+            <AgendaConfigModal
+                isOpen={isAgendaConfigModalOpen}
+                onClose={() => setIsAgendaConfigModalOpen(false)}
+                doctors={uniqueDoctors}
+                onSaveConfig={handleSaveDoctorConfig}
+                currentConfigs={doctorConfigs}
+            />
+        </div>
     );
 };
 

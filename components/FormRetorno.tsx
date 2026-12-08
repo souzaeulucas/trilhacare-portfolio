@@ -13,12 +13,25 @@ import { normalizeString, includesNormalized } from '../utils/string';
 
 interface ReturnFormProps {
   initialData?: any;
-  onSuccess?: () => void;
+  syncedDraft?: {
+    nonce: number;
+    patientId: string;
+    patientName: string;
+    cpf: string;
+    phone: string;
+    phone2: string;
+    birthDate: string;
+    is_sus: boolean;
+    condition?: string;
+    notes: string;
+  } | null;
+  onSuccess?: (createdId?: string, createdDate?: string, createdStatus?: string) => void;
   isModal?: boolean;
 }
 
-const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModal }) => {
+const FormRetorno = React.forwardRef<any, ReturnFormProps>(({ initialData, syncedDraft, onSuccess, isModal }, ref) => {
   const { addToast } = useToast();
+
   const [loading, setLoading] = useState(false);
   const [doctors, setDoctors] = useState<any[]>([]);
   const [specialties, setSpecialties] = useState<any[]>([]);
@@ -38,15 +51,58 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
     notes: '',
     birthDate: '',
     condition: 'none' as 'none' | 'priority' | 'dpoc',
-    is_sus: false
+    is_sus: false,
+    status: (initialData?.status === 'try_sooner' ? 'try_sooner' : 'scheduled') as 'scheduled' | 'try_sooner' | 'urgent'
   });
+
+  const calculatedAge = React.useMemo(() => {
+    if (!formData.birthDate) return null;
+    try {
+      const birth = new Date(formData.birthDate);
+      const today = new Date();
+      let age = today.getFullYear() - birth.getFullYear();
+      const m = today.getMonth() - birth.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
+        age--;
+      }
+      return age;
+    } catch (e) {
+      return null;
+    }
+  }, [formData.birthDate]);
+
   const [showPhone2, setShowPhone2] = useState(false);
   const [doctorSearch, setDoctorSearch] = useState('');
   const [isDocDropdownOpen, setIsDocDropdownOpen] = useState(false);
   const [activeDocIndex, setActiveDocIndex] = useState(-1);
   const [isBlocked, setIsBlocked] = useState(false);
+  const [patientAbsences, setPatientAbsences] = useState<{ [key: string]: number }>({});
   const [searchTerm, setSearchTerm] = useState('');
+  const [activeSearchIndex, setActiveSearchIndex] = useState<number | null>(null);
   const [isPatientModalOpen, setIsPatientModalOpen] = useState(false);
+
+  React.useImperativeHandle(ref, () => ({
+    getFormData: () => formData
+  }));
+
+  // Sincroniza dados do paciente/observações quando usuário troca de aba no modal
+  useEffect(() => {
+    if (!syncedDraft) return;
+    setFormData(prev => ({
+      ...prev,
+      patientId: syncedDraft.patientId || prev.patientId,
+      patientName: syncedDraft.patientName || prev.patientName,
+      cpf: syncedDraft.cpf || prev.cpf,
+      phone: syncedDraft.phone || prev.phone,
+      phone2: syncedDraft.phone2 || prev.phone2,
+      birthDate: syncedDraft.birthDate || prev.birthDate,
+      is_sus: syncedDraft.is_sus,
+      condition: (syncedDraft.condition as any) || prev.condition,
+      notes: syncedDraft.notes || prev.notes
+    }));
+    if (syncedDraft.patientName) setSearchTerm(syncedDraft.patientName);
+    if (syncedDraft.phone2) setShowPhone2(true);
+  }, [syncedDraft?.nonce]);
 
   // Generic Selection State
   const [isGenericMode, setIsGenericMode] = useState(false);
@@ -56,6 +112,35 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
   const [activeSpecIndex, setActiveSpecIndex] = useState(-1);
 
   const [dischargeBlockWarning, setDischargeBlockWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!formData.patientId) {
+      setPatientAbsences({});
+      return;
+    }
+    const fetchPatientAbsences = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('appointments')
+          .select('specialty_id')
+          .eq('patient_id', formData.patientId)
+          .eq('status', 'absent')
+          .is('deleted_at', null);
+        if (!error && data) {
+          const counts: { [key: string]: number } = {};
+          data.forEach((a: any) => {
+            if (a.specialty_id) {
+              counts[a.specialty_id] = (counts[a.specialty_id] || 0) + 1;
+            }
+          });
+          setPatientAbsences(counts);
+        }
+      } catch (err) {
+        console.error('Error fetching patient absences:', err);
+      }
+    };
+    fetchPatientAbsences();
+  }, [formData.patientId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -86,9 +171,9 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
         }
         
         if (cleanName) {
-          const { data: matchedName } = await supabase.from('patients').select('id').ilike('name', `%${cleanName}%`);
-          if (matchedName && matchedName.length > 0) {
-            possiblePatientIds = [...possiblePatientIds, ...matchedName.map(p => p.id)];
+          const { data: matchedName } = await supabase.rpc('search_patients', { search_term: cleanName }).select('id');
+          if (Array.isArray(matchedName) && matchedName.length > 0) {
+            possiblePatientIds = [...possiblePatientIds, ...matchedName.map((p: any) => p.id)];
           }
         }
 
@@ -203,7 +288,12 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
         notes: notesValue,
         birthDate: initialData.patients?.birth_date || '',
         condition: initialData.patients?.condition || 'none',
-        is_sus: initialData.patients?.is_sus || false
+        is_sus: initialData.patients?.is_sus || false,
+        status: (initialData.status === 'try_sooner'
+          ? 'try_sooner'
+          : initialData.status === 'urgent'
+            ? 'urgent'
+            : 'scheduled') as 'scheduled' | 'try_sooner' | 'urgent'
       });
 
       if (initialData.doctors?.name) {
@@ -304,6 +394,7 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
 
     // Validation
     if (!searchTerm.trim()) {
@@ -334,12 +425,46 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
     setLoading(true);
 
     try {
-      let patientId = formData.patientId;
+      let patientId = formData.patientId || initialData?.patient_id || '';
       const cleanName = searchTerm.trim();
       const cleanCPF = formData.cpf.replace(/\D/g, '');
+      const finalCPF = cleanCPF ? formData.cpf.trim() : null;
       const finalPhone = [formData.phone, formData.phone2].filter(p => p.trim()).join(' / ');
 
-      if (cleanCPF) {
+      if (initialData?.id && patientId) {
+        const selectedDoctorForCheck = doctors.find(d => d.id === formData.doctorId);
+        let dupQuery = supabase
+          .from('appointments')
+          .select('id, specialty_id, doctor_id').is('deleted_at', null)
+          .eq('patient_id', patientId)
+          .in('status', ['scheduled', 'urgent', 'waiting_sus', 'try_sooner'])
+          .neq('id', initialData.id);
+        const { data: pendingAppointments } = await dupQuery;
+
+        const isDuplicate = pendingAppointments?.some(apt =>
+          (apt.doctor_id === formData.doctorId && !isGenericMode && formData.doctorId !== '') ||
+          (apt.specialty_id === (isGenericMode ? selectedSpecialtyId : selectedDoctorForCheck?.specialty_id))
+        );
+
+        if (isDuplicate) {
+          addToast(`Este paciente já possui um agendamento pendente para esta especialidade ou médico.`, 'warning');
+          setLoading(false);
+          return;
+        }
+
+        const { error: updatePatientError } = await supabase
+          .from('patients')
+          .update({
+            name: cleanName,
+            phone: finalPhone,
+            cpf: finalCPF,
+            birth_date: formData.birthDate || null,
+            condition: formData.condition,
+            is_sus: formData.is_sus
+          })
+          .eq('id', patientId);
+        if (updatePatientError) throw updatePatientError;
+      } else if (cleanCPF) {
         // Check if patient exists by CPF (formatted or raw)
         const { data: cpfResults } = await supabase
           .from('patients')
@@ -348,21 +473,18 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
 
         if (cpfResults && cpfResults.length > 0) {
           const existingPatient = cpfResults[0];
-          if (existingPatient.is_blocked) {
-            setIsBlocked(true);
-            addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
-            setLoading(false);
-            return;
-          }
           patientId = existingPatient.id;
 
           const selectedDoctorForCheck = doctors.find(d => d.id === formData.doctorId);
-          const { data: pendingAppointments } = await supabase
+          let dupQuery = supabase
             .from('appointments')
             .select('id, specialty_id, doctor_id').is('deleted_at', null)
             .eq('patient_id', patientId)
-            .in('status', ['scheduled', 'urgent'])
-            .neq('id', initialData?.id || '');
+            .in('status', ['scheduled', 'urgent', 'waiting_sus', 'try_sooner']);
+          if (initialData?.id) {
+            dupQuery = dupQuery.neq('id', initialData.id);
+          }
+          const { data: pendingAppointments } = await dupQuery;
 
           const isDuplicate = pendingAppointments?.some(apt =>
             (apt.doctor_id === formData.doctorId && !isGenericMode && formData.doctorId !== '') ||
@@ -375,47 +497,40 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
             return;
           }
 
-          await supabase
+          const { error: updateCpfPatientError } = await supabase
             .from('patients')
             .update({
               name: cleanName,
               phone: finalPhone,
-              cpf: formData.cpf,
+              cpf: finalCPF,
               birth_date: formData.birthDate || null,
               condition: formData.condition,
               is_sus: formData.is_sus
             })
             .eq('id', patientId);
+          if (updateCpfPatientError) throw updateCpfPatientError;
         } else {
-          // Construct a broad SQL search term by replacing vowels/ç with underscores
-          const broadNameSearch = cleanName;
-
           const { data: nameResults } = await supabase
-            .from('patients')
-            .select('id, name, is_blocked, cpf')
-            .ilike('name', `%${broadNameSearch}%`)
-            .order('cpf', { ascending: false }); // Prioritize those who have CPF
+            .rpc('search_patients', { search_term: cleanName })
+            .select('id, name, is_blocked, cpf');
 
-          const matchedPatient = nameResults?.find(p =>
+          const matchedPatient = Array.isArray(nameResults) ? nameResults.find((p: any) =>
             normalizeString(p.name) === normalizeString(cleanName)
-          );
+          ) : null;
 
           if (matchedPatient) {
-            if (matchedPatient.is_blocked) {
-              setIsBlocked(true);
-              addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
-              setLoading(false);
-              return;
-            }
             patientId = matchedPatient.id;
 
             const selectedDoctorForCheck = doctors.find(d => d.id === formData.doctorId);
-            const { data: pendingAppointments } = await supabase
+            let dupQuery = supabase
               .from('appointments')
               .select('id, specialty_id, doctor_id').is('deleted_at', null)
               .eq('patient_id', patientId)
-              .in('status', ['scheduled', 'urgent'])
-              .neq('id', initialData?.id || '');
+              .in('status', ['scheduled', 'urgent', 'waiting_sus', 'try_sooner']);
+            if (initialData?.id) {
+              dupQuery = dupQuery.neq('id', initialData.id);
+            }
+            const { data: pendingAppointments } = await dupQuery;
 
             const isDuplicate = pendingAppointments?.some(apt =>
               (apt.doctor_id === formData.doctorId && !isGenericMode && formData.doctorId !== '') ||
@@ -428,60 +543,54 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
               return;
             }
 
-            await supabase
+            const { error: updateMatchedPatientError } = await supabase
               .from('patients')
               .update({
                 phone: finalPhone,
-                cpf: formData.cpf,
+                cpf: finalCPF,
                 birth_date: formData.birthDate || null,
                 condition: formData.condition,
                 is_sus: formData.is_sus
               })
               .eq('id', patientId);
+            if (updateMatchedPatientError) throw updateMatchedPatientError;
           } else {
             const { data: newPatient, error: createError } = await supabase
-              .from('patients')
-              .insert([{ name: cleanName, phone: finalPhone, cpf: formData.cpf, birth_date: formData.birthDate || null, condition: formData.condition, is_sus: formData.is_sus }])
-              .select()
-              .single();
+            .from('patients')
+            .insert([{ name: cleanName, phone: finalPhone, cpf: finalCPF, birth_date: formData.birthDate || null, condition: formData.condition, is_sus: formData.is_sus }])
+            .select()
+            .single();
             if (createError) throw createError;
             patientId = newPatient.id;
           }
         }
       } else {
         // Legacy flow without CPF
-        // Construct a broad SQL search term by replacing vowels/ç with underscores
-        const broadNameSearch = cleanName;
-
         const { data: nameResults } = await supabase
-          .from('patients')
-          .select('id, name, is_blocked')
-          .ilike('name', `%${broadNameSearch}%`);
+          .rpc('search_patients', { search_term: cleanName })
+          .select('id, name, is_blocked');
 
-        const matchedPatient = nameResults?.find(p =>
+        const matchedPatient = Array.isArray(nameResults) ? nameResults.find((p: any) =>
           normalizeString(p.name) === normalizeString(cleanName)
-        );
+        ) : null;
 
         if (matchedPatient) {
-          if (matchedPatient.is_blocked) {
-            setIsBlocked(true);
-            addToast('Este paciente está bloqueado por excesso de faltas não justificadas.', 'error');
-            setLoading(false);
-            return;
-          }
           patientId = matchedPatient.id;
 
           const selectedDoctorForCheck = doctors.find(d => d.id === formData.doctorId);
-          const { data: pendingAppointments } = await supabase
+          let dupQuery = supabase
             .from('appointments')
             .select('id, specialty_id, doctor_id').is('deleted_at', null)
             .eq('patient_id', patientId)
-            .in('status', ['scheduled', 'urgent'])
-            .neq('id', initialData?.id || '');
+            .in('status', ['scheduled', 'urgent', 'waiting_sus', 'try_sooner']);
+          if (initialData?.id) {
+            dupQuery = dupQuery.neq('id', initialData.id);
+          }
+          const { data: pendingAppointments } = await dupQuery;
 
           const isDuplicate = pendingAppointments?.some(apt =>
             (apt.doctor_id === formData.doctorId && formData.doctorId !== '') ||
-            (apt.specialty_id === selectedDoctorForCheck?.specialty_id && selectedDoctorForCheck?.specialty_id)
+            (apt.specialty_id === (isGenericMode ? selectedSpecialtyId : selectedDoctorForCheck?.specialty_id))
           );
 
           if (isDuplicate) {
@@ -489,12 +598,22 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
             setLoading(false);
             return;
           }
+
+          await supabase
+            .from('patients')
+            .update({
+              phone: finalPhone,
+              birth_date: formData.birthDate || null,
+              condition: formData.condition,
+              is_sus: formData.is_sus
+            })
+            .eq('id', patientId);
         } else {
           const { data: newPatient, error: createError } = await supabase
-            .from('patients')
-            .insert([{ name: cleanName, phone: finalPhone, birth_date: formData.birthDate || null, condition: formData.condition, is_sus: formData.is_sus }])
-            .select()
-            .single();
+          .from('patients')
+          .insert([{ name: cleanName, phone: finalPhone, cpf: null, birth_date: formData.birthDate || null, condition: formData.condition, is_sus: formData.is_sus }])
+          .select()
+          .single();
           if (createError) throw createError;
           patientId = newPatient.id;
         }
@@ -505,6 +624,28 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
           addToast(dischargeBlockWarning, 'error');
           setLoading(false);
           return;
+      }
+      // ----------------------------------------
+      // Verify specialty-specific block in handleSubmit
+      const checkDoc = doctors.find(d => d.id === formData.doctorId);
+      const checkSpecId = isGenericMode ? selectedSpecialtyId : (checkDoc?.specialty_id || null);
+      
+      if (patientId && checkSpecId) {
+        const { data: specAbs } = await supabase
+          .from('appointments')
+          .select('id')
+          .eq('patient_id', patientId)
+          .eq('specialty_id', checkSpecId)
+          .eq('status', 'absent')
+          .is('deleted_at', null);
+
+        if (specAbs && specAbs.length >= 2) {
+          setIsBlocked(true);
+          const specName = specialties.find(s => s.id === checkSpecId)?.name || 'esta especialidade';
+          addToast(`Este paciente está bloqueado para agendamentos em ${specName} por excesso de faltas.`, 'error');
+          setLoading(false);
+          return;
+        }
       }
       // ----------------------------------------
 
@@ -522,16 +663,25 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
 
       // Submit logic
       const selectedDoctor = doctors.find(d => d.id === formData.doctorId);
+      const initialForecastOnly = initialData?.date ? initialData.date.split('T')[0] : null;
+      const resolvedReturnDate = (initialData?.id && initialForecastOnly === formData.forecastDate)
+        ? initialData.date
+        : new Date(formData.forecastDate + 'T12:00:00').toISOString();
+
       const appointmentData = {
         patient_id: patientId,
         doctor_id: isGenericMode ? null : formData.doctorId,
         specialty_id: isGenericMode ? selectedSpecialtyId : (selectedDoctor?.specialty_id || null),
         type: 'Retorno',
-        date: new Date(formData.forecastDate + 'T12:00:00').toISOString(),
-        status: 'scheduled',
+        date: resolvedReturnDate,
+        status: formData.status || 'scheduled',
         notes: finalNotes,
         is_sus: formData.is_sus
       };
+
+      let createdId: string | undefined = initialData?.id;
+      let createdDate: string | undefined = initialData?.date;
+      let createdStatus: string | undefined = initialData?.status;
 
       if (initialData?.id) {
         // Garantir que o payload nunca seja undefined para evitar erro de JSON
@@ -541,17 +691,26 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
           .update(updatePayload)
           .eq('id', initialData.id);
         if (error) throw error;
+        createdDate = appointmentData.date;
+        createdStatus = appointmentData.status;
         addToast('Retorno atualizado com sucesso!', 'success');
       } else {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('appointments')
-          .insert([appointmentData]);
+          .insert([appointmentData])
+          .select('id, date, status');
         if (error) throw error;
+        
+        if (data && data.length > 0) {
+            createdId = data[0].id;
+            createdDate = data[0].date;
+            createdStatus = data[0].status;
+        }
         addToast('Retorno agendado com sucesso!', 'success');
       }
 
       if (onSuccess) {
-        onSuccess();
+        onSuccess(createdId, createdDate, createdStatus);
       }
     } catch (error: any) {
       console.error('Error creating appointment:', error);
@@ -566,7 +725,12 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
     }
   };
 
+  const selectedDoctorForRender = doctors.find(d => d.id === formData.doctorId);
+  const targetSpecialtyIdForRender = isGenericMode ? selectedSpecialtyId : (selectedDoctorForRender?.specialty_id || null);
+  const isSpecialtyBlocked = !!(targetSpecialtyIdForRender && patientAbsences[targetSpecialtyIdForRender] >= 2);
+
   return (
+    <>
     <form onSubmit={handleSubmit} className="animate-in fade-in slide-in-from-bottom-4 duration-500 pb-4">
       <fieldset disabled={loading} className="space-y-3 group-disabled:opacity-70 transition-opacity">
         {/* Patient Data Section */}
@@ -593,6 +757,7 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                   {formData.patientId && (
                     <button
                       type="button"
+                      data-no-enter-submit
                       onClick={() => setIsPatientModalOpen(true)}
                       className="flex items-center gap-1 text-[9px] font-black text-indigo-600 hover:text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-lg transition-all uppercase tracking-tighter"
                     >
@@ -627,11 +792,9 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                     }));
                     if (p2) setShowPhone2(true);
                     if (patient.is_blocked) {
-                      setIsBlocked(true);
-                      addToast('Paciente bloqueado.', 'error');
-                    } else {
-                      setIsBlocked(false);
+                      addToast('Atenção: Este paciente possui pendências de faltas em alguma especialidade.', 'warning');
                     }
+                    setIsBlocked(false);
                   }}
                   required
                   placeholder="Nome ou CPF"
@@ -645,6 +808,12 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                 value={formData.birthDate || ''}
                 onChange={(date) => setFormData(p => ({ ...p, birthDate: date }))}
               />
+              {calculatedAge !== null && !isNaN(calculatedAge) && (
+                <p className="mt-1 text-[10px] text-slate-500 font-bold flex items-center gap-1">
+                  <AlertCircle size={10} className="text-indigo-500" />
+                  Idade: {calculatedAge} anos
+                </p>
+              )}
             </div>
 
             <div className="col-span-12 md:col-span-4 space-y-1">
@@ -833,6 +1002,7 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                         setActiveDocIndex(prev => prev > 0 ? prev - 1 : 0);
                       } else if (e.key === 'Enter') {
                         e.preventDefault();
+                        e.stopPropagation();
                         const targetIdx = activeDocIndex >= 0 ? activeDocIndex : 0;
                         if (filtered[targetIdx]) {
                           const d = filtered[targetIdx];
@@ -843,15 +1013,17 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                           setIsDocDropdownOpen(false);
                         }
                       } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
                         setIsDocDropdownOpen(false);
                       }
                     }}
                   />
                   {/* Reuse existing dropdown logic but adapt styles if needed - kept existing logic structure for simplicity but applied compact classes */}
                   {!isGenericMode && isDocDropdownOpen && (
-                    <div className="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl border border-slate-200 shadow-lg z-50 max-h-40 overflow-y-auto">
+                    <div className="absolute top-full left-0 right-0 mt-1 glass-dropdown rounded-xl z-50 max-h-40 overflow-y-auto">
                       {filteredDoctorsList.map((d, i) => (
-                        <button key={d.id} type="button" className={`w-full text-left px-4 py-2 hover:bg-slate-50 text-xs font-bold text-slate-700 border-b border-slate-50 last:border-0 ${i === activeDocIndex ? 'bg-indigo-50 border-l-4 border-l-indigo-500 pl-4' : ''}`}
+                        <button key={d.id} type="button" onMouseDown={(e) => e.preventDefault()} className={`w-full text-left px-4 py-2 hover:bg-slate-50 text-xs font-bold text-slate-700 border-b border-slate-50 last:border-0 ${i === activeDocIndex ? 'bg-indigo-50 border-l-4 border-l-indigo-500 pl-4' : ''}`}
                           onClick={() => { setFormData(p => ({ ...p, doctorId: d.id })); setDoctorSearch(d.name); setIsDocDropdownOpen(false); }}
                           onMouseMove={() => setActiveDocIndex(i)}>
                           {d.name}
@@ -915,6 +1087,7 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                         setActiveSpecIndex(prev => prev > 0 ? prev - 1 : 0);
                       } else if (e.key === 'Enter') {
                         e.preventDefault();
+                        e.stopPropagation();
                         const targetIdx = activeSpecIndex >= 0 ? activeSpecIndex : 0;
                         if (filtered[targetIdx]) {
                           const s = filtered[targetIdx];
@@ -925,14 +1098,16 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
                           setIsSpecDropdownOpen(false);
                         }
                       } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
                         setIsSpecDropdownOpen(false);
                       }
                     }}
                   />
                   {isSpecDropdownOpen && (
-                    <div className="absolute top-full left-0 right-0 mt-1 bg-white rounded-xl border border-indigo-100 shadow-lg z-50 max-h-40 overflow-y-auto">
+                    <div className="absolute top-full left-0 right-0 mt-1 glass-dropdown rounded-xl z-50 max-h-40 overflow-y-auto">
                       {filteredSpecialtiesList.map((s, i) => (
-                        <button key={s.id} type="button" className={`w-full text-left px-4 py-2 hover:bg-indigo-50 text-xs font-bold text-slate-700 border-b border-slate-50 ${i === activeSpecIndex ? 'bg-indigo-50 border-l-4 border-l-indigo-500 pl-4' : ''}`}
+                        <button key={s.id} type="button" onMouseDown={(e) => e.preventDefault()} className={`w-full text-left px-4 py-2 hover:bg-indigo-50 text-xs font-bold text-slate-700 border-b border-slate-50 ${i === activeSpecIndex ? 'bg-indigo-50 border-l-4 border-l-indigo-500 pl-4' : ''}`}
                           onClick={() => { setSelectedSpecialtyId(s.id); setSpecialtySearch(s.name); setIsSpecDropdownOpen(false); }}
                           onMouseMove={() => setActiveSpecIndex(i)}>
                           {s.name}
@@ -967,20 +1142,43 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
           </div>
         </div>
 
-        {/* Observation Section - Compact */}
-        <div className="bg-white rounded-[1rem] shadow-sm border border-slate-200 z-10 relative overflow-hidden mb-6">
-          <div className="px-4 py-2 border-b border-slate-100 bg-slate-50/50">
-            <h3 className="font-bold text-slate-700 text-xs uppercase tracking-wider">Observações</h3>
+        {/* Observation Section — Destaque visual para informações importantes */}
+        <div className={`rounded-[1rem] shadow-sm border z-10 relative overflow-hidden mb-4 transition-all ${
+          formData.notes.trim()
+            ? 'bg-amber-50/55 border-amber-300 ring-2 ring-amber-200/60'
+            : 'bg-white border-amber-200/80'
+        }`}>
+          <div className={`px-4 py-2 border-b flex items-center justify-between ${
+            formData.notes.trim()
+              ? 'bg-amber-200/80 border-amber-300/90'
+              : 'bg-amber-100/90 border-amber-200/85'
+          }`}>
+            <h3 className="font-bold text-amber-950 text-xs uppercase tracking-wider flex items-center gap-1.5">
+              <AlertCircle size={13} className="text-amber-700" />
+              Observações Importantes
+            </h3>
+            {formData.notes.trim() && (
+              <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-white shadow-2xs">
+                Em destaque
+              </span>
+            )}
           </div>
           <div className="p-3">
             <textarea
-              placeholder="Observações..."
-              className="w-full px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-500 transition-all outline-none font-medium text-slate-700 text-xs min-h-[60px] resize-none"
+              placeholder="Adicione informações importantes sobre o paciente ou retorno..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-amber-200/90 bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-200/70 transition-all outline-none font-semibold text-slate-800 text-xs min-h-[58px] resize-none placeholder:font-normal placeholder:text-slate-400"
               value={formData.notes}
               onChange={e => setFormData({ ...formData, notes: e.target.value })}
             />
           </div>
         </div>
+
+        {isSpecialtyBlocked && (
+          <div className="bg-rose-50 border-2 border-rose-200 text-rose-700 px-5 py-4 rounded-xl mb-6 font-bold text-sm shadow-sm flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-300">
+            <AlertCircle size={24} className="shrink-0" />
+            <p>Este paciente está bloqueado para agendamentos em {isGenericMode ? specialties.find(s => s.id === selectedSpecialtyId)?.name : selectedDoctorForRender?.specialty?.name || specialties.find(s => s.id === selectedDoctorForRender?.specialty_id)?.name || 'esta especialidade'} por excesso de faltas.</p>
+          </div>
+        )}
 
         {dischargeBlockWarning && (
           <div className="bg-rose-50 border-2 border-rose-200 text-rose-700 px-5 py-4 rounded-xl mb-6 font-bold text-sm shadow-sm flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-300">
@@ -989,18 +1187,33 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
           </div>
         )}
 
-        <div className="flex justify-end pt-0">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-0">
+          <div
+            className="flex items-center gap-2 bg-slate-50 p-2 pr-3 rounded-xl cursor-pointer hover:bg-slate-100 transition-colors select-none border border-slate-100"
+            onClick={() => setFormData(prev => ({ ...prev, status: prev.status === 'try_sooner' ? 'scheduled' : 'try_sooner' }))}
+          >
+            <div className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all ${formData.status === 'try_sooner' ? 'bg-amber-500 text-white shadow-[0_0_16px_rgba(245,158,11,0.45)]' : 'bg-slate-300 text-slate-500'}`}>
+              <Clock size={20} />
+            </div>
+            <div className="flex flex-col">
+              <span className={`text-sm font-black uppercase tracking-wider ${formData.status === 'try_sooner' ? 'text-amber-600' : 'text-slate-500'}`}>
+                {formData.status === 'try_sooner' ? 'Tentar Antes' : 'Sem Prioridade'}
+              </span>
+              <span className="text-[10px] font-bold text-slate-400">Clique para alternar</span>
+            </div>
+          </div>
+
           <button
             type="submit"
-            disabled={loading || isBlocked || !!dischargeBlockWarning}
-            className="w-full md:w-auto bg-slate-900 text-white px-8 py-3 rounded-xl font-bold text-xs uppercase tracking-widest shadow-lg hover:bg-slate-800 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
+            disabled={loading || isBlocked || isSpecialtyBlocked || !!dischargeBlockWarning}
+            className="w-full md:w-auto bg-gradient-to-r from-blue-800 to-indigo-700 hover:from-blue-700 hover:to-indigo-600 text-white px-8 py-3 rounded-xl font-bold text-xs uppercase tracking-widest border border-blue-400/25 shadow-[0_0_16px_rgba(37,99,235,0.28)] active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
           >
             <Save size={16} />
-            {loading ? 'Salvando...' : (isBlocked || dischargeBlockWarning ? 'Operação Bloqueada' : 'Confirmar')}
+            {loading ? 'Salvando...' : (isBlocked || isSpecialtyBlocked || dischargeBlockWarning ? 'Operação Bloqueada' : 'Confirmar')}
           </button>
         </div>
       </fieldset>
-
+    </form>
       <PatientModal
         isOpen={isPatientModalOpen}
         onClose={(updatedPatient) => {
@@ -1023,8 +1236,8 @@ const FormRetorno: React.FC<ReturnFormProps> = ({ initialData, onSuccess, isModa
         }}
         patientId={formData.patientId}
       />
-    </form>
+    </>
   );
-};
+});
 
 export default FormRetorno;

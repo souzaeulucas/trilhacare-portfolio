@@ -113,9 +113,9 @@ const SessionSchedule: React.FC<SessionScheduleProps> = ({
                                     key={day}
                                     type="button"
                                     onClick={() => handleDayToggle(day)}
-                                    className={`flex-1 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border-2 ${selectedDays.includes(day)
-                                        ? 'bg-indigo-600 border-indigo-600 text-white shadow-lg shadow-indigo-200'
-                                        : 'bg-white border-slate-100 text-slate-400 hover:border-indigo-200 hover:text-indigo-600'
+                                    className={`flex-1 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border cursor-pointer ${selectedDays.includes(day)
+                                        ? 'bg-indigo-600 border-indigo-500 text-white shadow-[0_0_12px_rgba(99,102,241,0.28)]'
+                                        : 'bg-white border-slate-200/70 text-slate-400 hover:border-indigo-300/60 hover:text-indigo-500'
                                         }`}
                                 >
                                     {day.split('-')[0]}

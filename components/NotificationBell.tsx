@@ -14,7 +14,11 @@ interface Notification {
     created_at: string;
 }
 
-const NotificationBell: React.FC = () => {
+interface NotificationBellProps {
+    variant?: 'light' | 'dark';
+}
+
+const NotificationBell: React.FC<NotificationBellProps> = ({ variant = 'light' }) => {
     const [notifications, setNotifications] = useState<Notification[]>([]);
     const [isOpen, setIsOpen] = useState(false);
     const [coords, setCoords] = useState<{ top: number; left: number | null; right: number | null }>({
@@ -136,12 +140,15 @@ const NotificationBell: React.FC = () => {
             <button
                 ref={buttonRef}
                 onClick={() => setIsOpen(!isOpen)}
-                className={`relative p-2 rounded-xl transition-all active:scale-95 ${isOpen ? 'bg-teal-600 text-white shadow-lg' : 'bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700'
+                className={`relative p-2 rounded-xl transition-all active:scale-95 border cursor-pointer ${variant === 'dark'
+                        ? (isOpen ? 'bg-violet-500/25 text-teal-300 border-violet-400/40 shadow-lg' : 'bg-white/5 text-slate-300 hover:text-white hover:bg-white/10 border-white/15')
+                        : (isOpen ? 'bg-teal-50 text-teal-700 border-teal-300 shadow-xs' : 'bg-white/65 hover:bg-white/95 text-slate-600 hover:text-slate-900 border-slate-200/75')
                     }`}
             >
-                <Bell size={20} />
+                <Bell size={18} />
                 {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white text-[10px] font-black flex items-center justify-center rounded-full border-2 border-slate-900 animate-in zoom-in duration-300">
+                    <span className={`absolute -top-1.5 -right-1.5 min-w-[19px] h-[19px] px-1 bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center rounded-full leading-none shadow-xs animate-in zoom-in duration-300 ${variant === 'dark' ? 'border-2 border-[#0d102a]' : 'border-2 border-white'
+                        }`}>
                         {unreadCount > 9 ? '9+' : unreadCount}
                     </span>
                 )}
@@ -151,14 +158,14 @@ const NotificationBell: React.FC = () => {
                 <Portal>
                     <div
                         ref={dropdownRef}
-                        className="fixed w-[280px] md:w-80 bg-white border border-slate-200 rounded-3xl shadow-2xl overflow-hidden z-[9999] animate-in fade-in slide-in-from-top-4 duration-300"
+                        className="fixed w-[280px] md:w-80 glass-modal rounded-3xl overflow-hidden z-[9999] animate-in fade-in slide-in-from-top-4 duration-300"
                         style={{
                             top: `${coords.top}px`,
                             left: coords.left !== null ? `${coords.left}px` : 'auto',
                             right: coords.right !== null ? `${coords.right}px` : 'auto'
                         }}
                     >
-                        <div className="p-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+                        <div className="p-4 glass-modal-header flex items-center justify-between">
                             <h3 className="text-xs font-black text-slate-800 uppercase tracking-widest">Notificações</h3>
                             <div className="flex gap-2">
                                 {unreadCount > 0 && (
@@ -207,10 +214,10 @@ const NotificationBell: React.FC = () => {
                             )}
                         </div>
 
-                        <div className="p-3 bg-slate-50 text-center border-t border-slate-100">
+                        <div className="p-3 glass-modal-header text-center border-t border-slate-100">
                             <button
                                 onClick={() => setIsOpen(false)}
-                                className="text-[10px] font-black text-slate-400 uppercase tracking-widest hover:text-indigo-600 transition-colors"
+                                className="text-[10px] font-black text-slate-400 uppercase tracking-widest hover:text-indigo-500 transition-colors cursor-pointer"
                             >
                                 Fechar
                             </button>

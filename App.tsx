@@ -2,7 +2,7 @@ import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
-import { AppLayout } from './components/Layout';
+import { LayoutSelector } from './components/LayoutSelector';
 import Login from './pages/Login';
 import AdminDashboard from './pages/Dashboard/AdminDashboard';
 import Settings from './components/Settings';
@@ -30,10 +30,14 @@ const AdminRouteWrapper: React.FC = () => {
 };
 
 const ProtectedRoute: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
-  const { session, loading } = useAuth();
+  const { session, loading, isPasswordRecovery } = useAuth();
 
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center">Carregando...</div>;
+  }
+
+  if (isPasswordRecovery) {
+    return <Navigate to="/login?mode=recovery" replace />;
   }
 
   if (!session) {
@@ -55,7 +59,7 @@ const App: React.FC = () => {
             {/* Rotas Privadas com Layout Persistente */}
             <Route element={
               <ProtectedRoute>
-                <AppLayout children={null} />
+                <LayoutSelector />
               </ProtectedRoute>
             }>
               {/* Dashboard / Home */}

@@ -7,6 +7,7 @@ import { User, Lock, Save, Loader2, Key } from 'lucide-react';
 const ProfileSettings: React.FC = () => {
     const { profile, user, refreshProfile } = useAuth();
     const { addToast } = useToast();
+    const isDemo = import.meta.env.VITE_IS_DEMO === 'true';
     const [loading, setLoading] = useState(false);
     const [fullName, setFullName] = useState('');
     const [socialPrice, setSocialPrice] = useState<number | ''>('');
@@ -66,6 +67,10 @@ const ProfileSettings: React.FC = () => {
 
     const handleChangePassword = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isDemo) {
+            addToast('Alteração de senha bloqueada no modo demonstração.', 'info');
+            return;
+        }
         if (newPassword !== confirmPassword) {
             addToast('As senhas não coincidem.', 'error');
             return;
@@ -169,6 +174,12 @@ const ProfileSettings: React.FC = () => {
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden p-6">
+                    {isDemo && (
+                        <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-amber-800 text-xs font-semibold flex items-center gap-2">
+                            <Lock size={14} className="shrink-0 text-amber-600" />
+                            <span>Modo Demonstração: alteração de senha bloqueada para preservar o acesso público.</span>
+                        </div>
+                    )}
                     <form onSubmit={handleChangePassword} className="space-y-4">
                         <div className="space-y-1.5">
                             <label className="text-xs font-bold text-slate-500 ml-1 uppercase tracking-wider">Nova Senha</label>
@@ -176,10 +187,11 @@ const ProfileSettings: React.FC = () => {
                                 <Key className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-300 pointer-events-none" size={16} />
                                 <input
                                     type="password"
-                                    placeholder="Mínimo 6 caracteres"
-                                    className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all outline-none font-medium text-slate-700 text-sm"
+                                    placeholder={isDemo ? 'Bloqueado no modo demo' : 'Mínimo 6 caracteres'}
+                                    className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all outline-none font-medium text-slate-700 text-sm disabled:opacity-60 disabled:cursor-not-allowed"
                                     value={newPassword}
                                     onChange={e => setNewPassword(e.target.value)}
+                                    disabled={isDemo}
                                     required
                                 />
                             </div>
@@ -191,10 +203,11 @@ const ProfileSettings: React.FC = () => {
                                 <Key className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-300 pointer-events-none" size={16} />
                                 <input
                                     type="password"
-                                    placeholder="Repita a nova senha"
-                                    className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all outline-none font-medium text-slate-700 text-sm"
+                                    placeholder={isDemo ? 'Bloqueado no modo demo' : 'Repita a nova senha'}
+                                    className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all outline-none font-medium text-slate-700 text-sm disabled:opacity-60 disabled:cursor-not-allowed"
                                     value={confirmPassword}
                                     onChange={e => setConfirmPassword(e.target.value)}
+                                    disabled={isDemo}
                                     required
                                 />
                             </div>
@@ -202,11 +215,11 @@ const ProfileSettings: React.FC = () => {
 
                         <button
                             type="submit"
-                            disabled={passwordLoading || !newPassword}
-                            className="w-full flex items-center justify-center gap-2 bg-amber-600 text-white px-4 py-2.5 rounded-xl font-bold text-xs uppercase tracking-widest hover:bg-amber-700 transition-all shadow-lg shadow-amber-900/10 disabled:opacity-50"
+                            disabled={isDemo || passwordLoading || !newPassword}
+                            className="w-full flex items-center justify-center gap-2 bg-amber-600 text-white px-4 py-2.5 rounded-xl font-bold text-xs uppercase tracking-widest hover:bg-amber-700 transition-all shadow-lg shadow-amber-900/10 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                             {passwordLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-                            ATUALIZAR SENHA
+                            {isDemo ? 'BLOQUEADO NA DEMONSTRAÇÃO' : 'ATUALIZAR SENHA'}
                         </button>
                     </form>
                 </div>

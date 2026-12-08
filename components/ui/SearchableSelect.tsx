@@ -77,8 +77,8 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
             <div
                 className={`
-                    w-full px-4 py-2.5 rounded-2xl bg-white border-2 transition-all flex items-center justify-between gap-3 group relative cursor-text
-                    ${isOpen ? 'border-indigo-500 shadow-lg shadow-indigo-50' : 'border-slate-100 hover:border-slate-200'}
+                    w-full px-4 py-2.5 rounded-xl bg-white/80 border transition-all flex items-center justify-between gap-3 group relative cursor-text
+                    ${isOpen ? 'border-indigo-500/80 bg-white' : 'border-slate-200/80 hover:border-slate-300'}
                 `}
                 onClick={() => {
                     setIsOpen(true);
@@ -134,8 +134,12 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
                                 inputRef.current?.blur();
                             }
                         } else if (e.key === 'Escape') {
-                            setIsOpen(false);
-                            inputRef.current?.blur();
+                            if (isOpen) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setIsOpen(false);
+                                inputRef.current?.blur();
+                            }
                         }
                     }}
                 />
@@ -158,37 +162,32 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
             </div>
 
             {isOpen && (
-                <div className="absolute top-full left-0 right-0 mt-3 bg-white rounded-[1.5rem] border-2 border-slate-100 shadow-2xl z-[60] overflow-hidden animate-in fade-in slide-in-from-top-4 duration-300">
-                    <div className="max-h-60 overflow-y-auto py-2 px-2 custom-scrollbar">
+                <div className="absolute top-full left-0 right-0 mt-1.5 glass-dropdown lumen-modal-enter rounded-xl z-[120] overflow-hidden">
+                    <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5 custom-scrollbar">
                         {filteredOptions.length > 0 ? (
                             filteredOptions.map((option, index) => (
                                 <button
                                     key={option.value}
                                     type="button"
                                     onMouseDown={(e) => {
-                                        // Use onMouseDown instead of onClick so it fires before the input's onBlur!
-                                        e.preventDefault(); // This also stops the input from blurring immediately
+                                        e.preventDefault();
                                         onChange(option.value);
                                         setIsOpen(false);
                                         setSearchTerm(option.label);
                                     }}
                                     onMouseEnter={() => setFocusedIndex(index)}
-                                    className={`
-                                        w-full px-4 py-3 rounded-xl text-left text-sm font-bold transition-all flex items-center justify-between mb-1 last:mb-0
-                                        ${value === option.value
-                                            ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100'
-                                            : focusedIndex === index
-                                                ? 'bg-slate-100 text-indigo-600'
-                                                : 'text-slate-600 hover:bg-slate-50 hover:text-indigo-600'
-                                        }
-                                    `}
+                                    className={`lumen-dropdown-item w-full text-left px-3.5 py-2.5 text-xs sm:text-sm rounded-lg flex items-center justify-between cursor-pointer ${
+                                        value === option.value || focusedIndex === index
+                                            ? 'lumen-dropdown-item-active'
+                                            : 'text-slate-800'
+                                    }`}
                                 >
-                                    {option.label}
-                                    {value === option.value && <Check size={14} className="text-white" />}
+                                    <span>{option.label}</span>
+                                    {value === option.value && <Check size={14} className="text-teal-500 shrink-0" />}
                                 </button>
                             ))
                         ) : (
-                            <div className="px-4 py-8 text-center text-slate-400 text-xs font-bold uppercase tracking-widest">
+                            <div className="px-4 py-4 text-center text-slate-400 text-xs italic">
                                 Nenhuma opção encontrada
                             </div>
                         )}

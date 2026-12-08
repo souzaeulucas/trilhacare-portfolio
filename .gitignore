@@ -1,1 +1,43 @@
-node_modules
+# Dependências
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Variáveis de Ambiente (Segurança!)
+.env
+.env.demo
+.env.*
+!.env.example
+
+# Backups e rascunhos locais (nunca enviar dados clínicos ao portfólio)
+backups/
+scratch/
+*.zip
+
+# Scripts de Desenvolvimento / Debug (Limpeza de Portfólio)
+*.sql
+*.mjs
+*.cjs
+*.js
+!vite.config.ts
+!tailwind.config.cjs
+!postcss.config.cjs
+scripts/
+*.bak
+*.txt
+*.log
+tsc_errors.log
+
+# IDEs
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# PostgreSQL Binaries (Temporários)
+pg_bin/
+pg17_bin/
+pg.zip
+pg17.zip

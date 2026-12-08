@@ -15,6 +15,8 @@ interface AuthContextType {
     user: User | null;
     profile: UserProfile | null;
     loading: boolean;
+    isPasswordRecovery: boolean;
+    clearPasswordRecovery: () => void;
     signOut: () => Promise<void>;
     refreshProfile: () => Promise<void>;
     isAdmin: boolean;
@@ -27,6 +29,8 @@ const AuthContext = createContext<AuthContextType>({
     user: null,
     profile: null,
     loading: true,
+    isPasswordRecovery: false,
+    clearPasswordRecovery: () => { },
     signOut: async () => { },
     refreshProfile: async () => { },
     isAdmin: false,
@@ -39,19 +43,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [user, setUser] = useState<User | null>(null);
     const [profile, setProfile] = useState<UserProfile | null>(null);
     const [loading, setLoading] = useState(true);
+    const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
+        if (typeof window === 'undefined') return false;
+        return window.location.hash.includes('type=recovery') || window.location.search.includes('mode=recovery');
+    });
 
     useEffect(() => {
-        supabase.auth.getSession().then(({ data: { session } }) => {
-            setSession(session);
-            setUser(session?.user ?? null);
-            if (session?.user) {
-                fetchProfile(session.user.id);
-            } else {
-                setLoading(false);
-            }
-        });
+        // Add error handling to prevent infinite loading if connection fails
+        supabase.auth.getSession()
+            .then(({ data: { session } }) => {
+                setSession(session);
+                setUser(session?.user ?? null);
+                if (session?.user) {
+                    fetchProfile(session.user.id);
+                } else {
+                    setLoading(false);
+                }
+            })
+            .catch(error => {
+                console.error('Fatal error during auth initialization:', error);
+                setLoading(false); // Release loading even on failure
+            });
 
-        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+        const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+            if (event === 'PASSWORD_RECOVERY') {
+                setIsPasswordRecovery(true);
+            }
             setSession(session);
             setUser(session?.user ?? null);
             if (session?.user) {
@@ -90,7 +107,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const signOut = async () => {
-        await supabase.auth.signOut();
+        try {
+            await supabase.auth.signOut();
+        } catch (error) {
+            console.error('Error during signOut:', error);
+        } finally {
+            setSession(null);
+            setUser(null);
+            setProfile(null);
+            setLoading(false);
+        }
     };
 
     const value = {
@@ -98,6 +124,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         profile,
         loading,
+        isPasswordRecovery,
+        clearPasswordRecovery: () => setIsPasswordRecovery(false),
         signOut,
         refreshProfile,
         isAdmin: profile?.role === 'admin',

@@ -1,0 +1,5 @@
+{
+  "name": "ClinicaFacil - Sistema de Agendamento",
+  "description": "Um sistema profissional e intuitivo de agendamento para clínicas médicas, com suporte a fluxos de primeira consulta e retorno, integrado ao Supabase.",
+  "requestFramePermissions": []
+}
