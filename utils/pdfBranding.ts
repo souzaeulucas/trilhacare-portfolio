@@ -134,6 +134,8 @@ const loadUamLogoAsset = (): Promise<CachedImageAsset | null> => {
     });
 };
 
+export const arePdfAssetsReady = (): boolean => Boolean(cachedTrilhaCareIcon && cachedUamLogo);
+
 export const ensurePdfAssets = async (): Promise<void> => {
     if (!cachedTrilhaCareIcon) {
         cachedTrilhaCareIcon = buildTrilhaCareIconAsset();
@@ -285,4 +287,76 @@ export const drawTrilhaCarePdfFooters = (
             { align: 'right' }
         );
     }
+};
+
+/**
+ * Pré-abre uma nova aba de forma síncrona (no clique do usuário) para evitar
+ * bloqueadores de popup após operações assíncronas (ex.: canvas / assets).
+ */
+export const preOpenPdfTab = (): Window | null => {
+    if (typeof window === 'undefined') return null;
+    const popup = window.open('', '_blank');
+    if (popup) {
+        try {
+            popup.document.title = 'Gerando PDF - TrilhaCare...';
+        } catch {
+            // Ignora caso o navegador restrinja acesso ao documento inicial
+        }
+    }
+    return popup;
+};
+
+/**
+ * Abre o PDF em nova aba (blob) usando a aba pré-aberta, window.open ou link <a> com target="_blank"
+ * (sem atributo download para abrir direto no visualizador do navegador em vez de baixar).
+ */
+export const openTrilhaCarePdf = (
+    doc: jsPDF,
+    fallbackFilename = 'trilhacare-relatorio.pdf',
+    preOpenedTab?: Window | null
+): 'tab' => {
+    const blob = doc.output('blob');
+    const url = URL.createObjectURL(blob);
+
+    if (preOpenedTab && !preOpenedTab.closed) {
+        try {
+            const pDoc = preOpenedTab.document;
+            pDoc.title = fallbackFilename.replace(/\.pdf$/i, '') + ' — TrilhaCare';
+            pDoc.body.style.margin = '0';
+            pDoc.body.style.backgroundColor = '#0f172a';
+            const iframe = pDoc.createElement('iframe');
+            iframe.src = url;
+            iframe.style.border = '0';
+            iframe.style.width = '100vw';
+            iframe.style.height = '100vh';
+            iframe.style.display = 'block';
+            pDoc.body.replaceChildren(iframe);
+            setTimeout(() => URL.revokeObjectURL(url), 120_000);
+            return 'tab';
+        } catch {
+            try {
+                preOpenedTab.location.replace(url);
+                setTimeout(() => URL.revokeObjectURL(url), 120_000);
+                return 'tab';
+            } catch {
+                // cai para abertura via âncora abaixo
+            }
+        }
+    }
+
+    const popup = window.open(url, '_blank');
+    if (popup && !popup.closed) {
+        setTimeout(() => URL.revokeObjectURL(url), 120_000);
+        return 'tab';
+    }
+
+    // Fallback via âncora sem atributo "download" para abrir o blob em nova aba no Edge/Chrome
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 120_000);
+    return 'tab';
 };

@@ -29,15 +29,18 @@ export const CommandPaletteV2: React.FC<CommandPaletteProps> = ({ isOpen, onClos
         }
     }, [isOpen]);
 
-    // Handle Escape key
+    // Handle Escape key (capture phase para nunca perder foco após standby)
     useEffect(() => {
+        if (!isOpen) return;
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape' && isOpen) {
+            if (e.key === 'Escape' || e.key === 'Esc') {
+                e.preventDefault();
+                e.stopPropagation();
                 onClose();
             }
         };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
+        window.addEventListener('keydown', handleKeyDown, true);
+        return () => window.removeEventListener('keydown', handleKeyDown, true);
     }, [isOpen, onClose]);
 
     // Debounced patient search
@@ -109,6 +112,7 @@ export const CommandPaletteV2: React.FC<CommandPaletteProps> = ({ isOpen, onClos
     return (
         <Portal>
             <div 
+                data-command-palette="true"
                 className="fixed inset-0 glass-modal-backdrop lumen-backdrop-enter z-[200] flex items-start justify-center pt-16 md:pt-24 p-4"
                 onClick={onClose}
             >
@@ -152,7 +156,7 @@ export const CommandPaletteV2: React.FC<CommandPaletteProps> = ({ isOpen, onClos
                                             <button
                                                 type="button"
                                                 onClick={() => {
-                                                    navigate(`/pacientes?search=${encodeURIComponent(p.name)}&highlightId=${encodeURIComponent(p.id)}`);
+                                                    navigate(`/pacientes?search=${encodeURIComponent(p.name)}`);
                                                     onClose();
                                                 }}
                                                 className="w-full flex items-center justify-between text-left cursor-pointer rounded-xl p-1 -m-1 transition-colors"

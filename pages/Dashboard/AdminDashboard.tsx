@@ -21,7 +21,7 @@ import {
 } from 'recharts';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
-import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters } from '../../utils/pdfBranding';
+import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, openTrilhaCarePdf, preOpenPdfTab } from '../../utils/pdfBranding';
 import ModernDatePicker from '../../components/ui/ModernDatePicker';
 import ModernSelect from '../../components/ui/ModernSelect';
 
@@ -288,6 +288,7 @@ const AdminDashboard: React.FC = () => {
         const dashboard = document.getElementById('dashboard-content');
         if (!dashboard) return;
 
+        const pdfTab = preOpenPdfTab();
         try {
             const canvas = await html2canvas(dashboard, {
                 scale: 2,
@@ -332,9 +333,9 @@ const AdminDashboard: React.FC = () => {
             pdf.addImage(imgData, 'PNG', xOffset, startY + 2, finalWidth, finalHeight);
             drawTrilhaCarePdfFooters(pdf);
 
-            // Open in new tab instead of downloading
-            window.open(URL.createObjectURL(pdf.output('blob')), '_blank');
+            openTrilhaCarePdf(pdf, `TrilhaCare_Dashboard_${dateRange.start}_${dateRange.end}.pdf`, pdfTab);
         } catch (error) {
+            if (pdfTab && !pdfTab.closed) pdfTab.close();
             console.error('Erro ao gerar PDF do dashboard:', error);
         }
     };

@@ -141,8 +141,37 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
         }
     }, [isOpen, mode, initialType, initialData]);
 
-    // Atalhos inteligentes no modal:
-    // - ESC: fecha modal superior? Ignora se submodal (Paciente / Confirmação / DatePicker) estiver aberto.
+    const handleTypeSelect = useCallback((type: string) => {
+        const normalized = normalizeAppointmentType(type);
+        setMountedTypes(prev => (prev.includes(normalized) ? prev : [...prev, normalized]));
+        setSelectedType(type);
+        setStep('form');
+    }, []);
+
+    const modalHandlersRef = React.useRef({
+        step,
+        mode,
+        handleBack,
+        onClose,
+        handleTypeSelect
+    });
+
+    useEffect(() => {
+        modalHandlersRef.current = { step, mode, handleBack, onClose, handleTypeSelect };
+    }, [step, mode, handleBack, onClose, handleTypeSelect]);
+
+    // Garante foco dentro do modal quando aberto (mesmo após tab standby / Alt+N)
+    useEffect(() => {
+        if (!isOpen) return;
+        const raf = requestAnimationFrame(() => {
+            modalCardRef.current?.focus({ preventScroll: true });
+        });
+        return () => cancelAnimationFrame(raf);
+    }, [isOpen, step]);
+
+    // Atalhos inteligentes no modal (capture phase no document para resistir a standby/foco perdido):
+    // - 1 / 2 / 3 (na etapa de seleção): escolhe Primeira Consulta, Retorno ou Sessão
+    // - ESC: ignora se submodal (Paciente / Confirmação / DatePicker) estiver aberto.
     //   No formulário (criação): volta para seleção mantendo rascunho; na seleção/edição: fecha completamente.
     // - ENTER: confirma/envia o formulário ativo mesmo após clicar em pills ou selecionar itens de dropdown.
     useEffect(() => {
@@ -150,21 +179,67 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (document.querySelector('[data-patient-modal="true"], [data-confirm-modal="true"]')) return;
+            const { step: curStep, mode: curMode, handleBack: backFn, onClose: closeFn, handleTypeSelect: selectFn } = modalHandlersRef.current;
 
             if (event.key === 'Escape' || event.key === 'Esc') {
                 if (event.defaultPrevented) return;
                 if (document.querySelector('[id^="datepicker-dropdown-"]')) return;
 
+                const modalEl = modalCardRef.current;
+                const activeEl = document.activeElement as HTMLElement | null;
+                if (modalEl?.querySelector('.glass-dropdown') && activeEl && modalEl.contains(activeEl) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)) {
+                    return;
+                }
+
                 event.preventDefault();
-                if (step === 'form' && mode === 'create') {
-                    handleBack();
+                event.stopPropagation();
+                if (curStep === 'form' && curMode === 'create') {
+                    backFn();
                 } else {
-                    onClose();
+                    closeFn();
                 }
                 return;
             }
 
-            if (event.key === 'Enter' && step === 'form' && !event.defaultPrevented && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            // Atalhos numéricos 1, 2, 3 na etapa de seleção de tipo
+            if (
+                curStep === 'type-selection' &&
+                curMode === 'create' &&
+                !event.ctrlKey &&
+                !event.altKey &&
+                !event.metaKey &&
+                !event.shiftKey
+            ) {
+                const target = event.target as HTMLElement | null;
+                const isTypingTarget = target && (
+                    target.tagName === 'INPUT' ||
+                    target.tagName === 'TEXTAREA' ||
+                    target.tagName === 'SELECT' ||
+                    target.isContentEditable
+                );
+                if (!isTypingTarget) {
+                    if (event.key === '1') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        selectFn('Primeira Consulta');
+                        return;
+                    }
+                    if (event.key === '2') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        selectFn('Retorno');
+                        return;
+                    }
+                    if (event.key === '3') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        selectFn('Sessão');
+                        return;
+                    }
+                }
+            }
+
+            if (event.key === 'Enter' && curStep === 'form' && !event.defaultPrevented && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
                 const modalEl = modalCardRef.current;
                 if (!modalEl) return;
                 if (modalEl.querySelector('.glass-dropdown') || document.querySelector('[id^="datepicker-dropdown-"]')) return;
@@ -190,16 +265,9 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
             }
         };
 
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, step, mode, handleBack, onClose]);
-
-    const handleTypeSelect = (type: string) => {
-        const normalized = normalizeAppointmentType(type);
-        setMountedTypes(prev => (prev.includes(normalized) ? prev : [...prev, normalized]));
-        setSelectedType(type);
-        setStep('form');
-    };
+        document.addEventListener('keydown', handleKeyDown, true);
+        return () => document.removeEventListener('keydown', handleKeyDown, true);
+    }, [isOpen]);
 
     const handleSwitchType = (newType: string) => {
         const currentNormalized = normalizeAppointmentType(selectedType);
@@ -239,6 +307,7 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
         iconBg: string;
         badgeClass: string;
         hoverText: string;
+        shortcut: string;
     }> = [
             {
                 type: 'Primeira Consulta',
@@ -250,7 +319,8 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
                 cardClass: 'apt-type-card apt-type-indigo',
                 iconBg: 'from-violet-500 to-indigo-600 shadow-indigo-500/30',
                 badgeClass: 'bg-indigo-100/80 text-indigo-700 border-indigo-200',
-                hoverText: 'group-hover:text-indigo-500'
+                hoverText: 'group-hover:text-indigo-500',
+                shortcut: '1'
             },
             {
                 type: 'Retorno',
@@ -262,7 +332,8 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
                 cardClass: 'apt-type-card apt-type-amber',
                 iconBg: 'from-amber-500 to-orange-500 shadow-orange-500/30',
                 badgeClass: 'bg-amber-100/80 text-amber-700 border-amber-200',
-                hoverText: 'group-hover:text-amber-500'
+                hoverText: 'group-hover:text-amber-500',
+                shortcut: '2'
             },
             {
                 type: 'Sessão',
@@ -274,7 +345,8 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
                 cardClass: 'apt-type-card apt-type-teal',
                 iconBg: 'from-teal-500 to-emerald-600 shadow-teal-500/30',
                 badgeClass: 'bg-teal-100/80 text-teal-700 border-teal-200',
-                hoverText: 'group-hover:text-teal-500'
+                hoverText: 'group-hover:text-teal-500',
+                shortcut: '3'
             }
         ];
 
@@ -286,7 +358,7 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
                     Novo Agendamento
                 </h3>
                 <p className="text-slate-500 text-[10px] font-bold uppercase tracking-[0.16em] mt-1">
-                    Selecione o tipo de atendimento
+                    Selecione o tipo de atendimento ou pressione <span className="text-slate-700">1</span>, <span className="text-slate-700">2</span> ou <span className="text-slate-700">3</span>
                 </p>
             </div>
 
@@ -317,11 +389,16 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
                                 <div className={`w-10 h-10 rounded-xl bg-gradient-to-br ${opt.iconBg} text-white flex items-center justify-center shadow-lg group-hover:scale-115 group-hover:-rotate-3 transition-all duration-300`}>
                                     <Icon size={19} />
                                 </div>
-                                {hasDraft && (
-                                    <span className={`px-2 py-0.5 rounded-full text-[8.5px] font-bold uppercase tracking-wider border ${opt.badgeClass}`}>
-                                        Rascunho
-                                    </span>
-                                )}
+                                <div className="flex items-center gap-1.5 relative z-10">
+                                    {hasDraft && (
+                                        <span className={`px-2 py-0.5 rounded-full text-[8.5px] font-bold uppercase tracking-wider border ${opt.badgeClass}`}>
+                                            Rascunho
+                                        </span>
+                                    )}
+                                    <kbd className="px-1.5 py-0.5 rounded-md bg-white/80 border border-slate-200/80 text-[10px] font-mono font-bold text-slate-500 shadow-2xs">
+                                        {opt.shortcut}
+                                    </kbd>
+                                </div>
                             </div>
 
                             <h4 className={`text-base font-extrabold text-slate-900 ${opt.hoverText} transition-colors leading-tight`}>
@@ -364,7 +441,8 @@ const AppointmentModal: React.FC<AppointmentModalProps> = ({
             >
                 <div
                     ref={modalCardRef}
-                    className={`glass-modal lumen-modal-enter w-full overflow-hidden flex flex-col relative transition-all duration-300 max-h-[93vh] ${step === 'type-selection'
+                    tabIndex={-1}
+                    className={`glass-modal lumen-modal-enter w-full overflow-hidden flex flex-col relative transition-all duration-300 max-h-[93vh] outline-none ${step === 'type-selection'
                         ? 'max-w-[660px] rounded-3xl'
                         : 'max-w-4xl rounded-3xl'
                         }`}

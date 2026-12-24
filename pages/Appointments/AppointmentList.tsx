@@ -19,7 +19,7 @@ import ConfirmModal from '../../components/ConfirmModal';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, TRILHACARE_PDF_COLORS } from '../../utils/pdfBranding';
+import { arePdfAssetsReady, ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, openTrilhaCarePdf, preOpenPdfTab, TRILHACARE_PDF_COLORS } from '../../utils/pdfBranding';
 import { Appointment } from '../../types';
 import AppointmentModal from '../../components/Modals/AppointmentModal';
 import RecycleBinModal from '../../components/Modals/RecycleBinModal';
@@ -228,7 +228,7 @@ const AppointmentList: React.FC = () => {
         }
 
         let nextTab = activeTab;
-        if (location.state?.targetTab) {
+        if (location.state?.targetTab && ['pending', 'official', 'sus'].includes(location.state.targetTab)) {
             nextTab = location.state.targetTab;
             setActiveTab(nextTab);
             hasChanges = true;
@@ -854,8 +854,10 @@ const AppointmentList: React.FC = () => {
             return;
         }
 
+        const assetsReady = arePdfAssetsReady();
+        const pdfTab = assetsReady ? null : preOpenPdfTab();
         try {
-            await ensurePdfAssets();
+            if (!assetsReady) await ensurePdfAssets();
             const doc = new jsPDF();
 
             const statusLabel = activeTab === 'pending'
@@ -905,12 +907,10 @@ const AppointmentList: React.FC = () => {
 
             drawTrilhaCarePdfFooters(doc);
 
-            // Open in new tab for printing instead of downloading
-            const blob = doc.output('blob');
-            const url = URL.createObjectURL(blob);
-            window.open(url, '_blank');
+            openTrilhaCarePdf(doc, `TrilhaCare_Agendamentos_${activeTab}.pdf`, pdfTab);
             addToast('PDF gerado com sucesso!', 'success');
         } catch (error) {
+            if (pdfTab && !pdfTab.closed) pdfTab.close();
             console.error('Erro ao gerar PDF:', error);
             addToast('Erro ao gerar o arquivo PDF.', 'error');
         }

@@ -10,6 +10,10 @@ export default defineConfig({
     assetsDir: 'assets',
     sourcemap: false
   },
+  esbuild: {
+    pure: ['console.log', 'console.debug'],
+    drop: ['debugger']
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './'),

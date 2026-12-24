@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 // Demonstrativo: Acesso seguro para recrutadores via VITE_IS_DEMO
 import { supabase } from '../services/supabase';
@@ -6,6 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Mail, Lock, Eye, EyeOff, ArrowRight, ArrowLeft, Sun, Moon, CalendarCheck2, Activity, ShieldCheck, CheckCircle2, KeyRound } from 'lucide-react';
 import { TrilhaCareIcon, TrilhaCareLogoText } from '../components/LumenLogo';
+import TurnstileWidget from '../components/ui/TurnstileWidget';
 
 type AuthMode = 'login' | 'forgot' | 'reset';
 
@@ -32,10 +33,17 @@ const Login: React.FC = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [successAnim, setSuccessAnim] = useState(false);
+    const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+    const [captchaResetNonce, setCaptchaResetNonce] = useState(0);
     const [isDark, setIsDark] = useState<boolean>(() => {
         if (typeof window === 'undefined') return false;
         return localStorage.getItem('lumen_theme') === 'dark';
     });
+
+    const turnstileSiteKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
+    const isCaptchaEnabled = Boolean(turnstileSiteKey) && import.meta.env.VITE_IS_DEMO !== 'true';
+    const handleCaptchaVerify = useCallback((token: string) => setCaptchaToken(token), []);
+    const handleCaptchaExpire = useCallback(() => setCaptchaToken(null), []);
 
     const navigate = useNavigate();
     const location = useLocation();
@@ -85,6 +93,10 @@ const Login: React.FC = () => {
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
         if (loading) return;
+        if (isCaptchaEnabled && !captchaToken) {
+            setError('Confirme a verificação de segurança (CAPTCHA) antes de entrar.');
+            return;
+        }
         setLoading(true);
         setError(null);
         setInfoMessage(null);
@@ -93,6 +105,7 @@ const Login: React.FC = () => {
             const { error } = await supabase.auth.signInWithPassword({
                 email,
                 password,
+                ...(isCaptchaEnabled && captchaToken ? { options: { captchaToken } } : {}),
             });
 
             if (error) throw error;
@@ -100,6 +113,10 @@ const Login: React.FC = () => {
         } catch (err: any) {
             setError(err.message || 'Credenciais inválidas. Verifique seu e-mail e senha.');
             setLoading(false);
+            if (isCaptchaEnabled) {
+                setCaptchaToken(null);
+                setCaptchaResetNonce(prev => prev + 1);
+            }
         }
     };
 
@@ -111,6 +128,10 @@ const Login: React.FC = () => {
             setError('Informe o seu e-mail cadastrado.');
             return;
         }
+        if (isCaptchaEnabled && !captchaToken) {
+            setError('Confirme a verificação de segurança (CAPTCHA) antes de enviar.');
+            return;
+        }
 
         setLoading(true);
         setError(null);
@@ -119,14 +140,19 @@ const Login: React.FC = () => {
         try {
             const { error } = await supabase.auth.resetPasswordForEmail(targetEmail, {
                 redirectTo: `${window.location.origin}/login?mode=recovery`,
+                ...(isCaptchaEnabled && captchaToken ? { captchaToken } : {}),
             });
             if (error) throw error;
             setRecoverySent(true);
-            setInfoMessage(`Enviamos um link de recuperação para ${targetEmail}. Confira sua caixa de entrada e spam.`);
+            setInfoMessage(`Se o e-mail ${targetEmail} estiver cadastrado no sistema, você receberá um link temporário de redefinição em instantes. Confira também a caixa de spam.`);
         } catch (err: any) {
             setError(err.message || 'Não foi possível enviar o e-mail de recuperação.');
         } finally {
             setLoading(false);
+            if (isCaptchaEnabled) {
+                setCaptchaToken(null);
+                setCaptchaResetNonce(prev => prev + 1);
+            }
         }
     };
 
@@ -166,6 +192,8 @@ const Login: React.FC = () => {
         setRecoverySent(false);
         setError(null);
         setInfoMessage(null);
+        setCaptchaToken(null);
+        setCaptchaResetNonce(prev => prev + 1);
         setAuthMode('forgot');
     };
 
@@ -175,6 +203,8 @@ const Login: React.FC = () => {
         setRecoverySent(false);
         setError(null);
         setInfoMessage(null);
+        setCaptchaToken(null);
+        setCaptchaResetNonce(prev => prev + 1);
         if (location.search || location.hash) {
             navigate('/login', { replace: true });
         }
@@ -455,9 +485,19 @@ const Login: React.FC = () => {
                                     </div>
                                 </div>
 
+                                {isCaptchaEnabled && (
+                                    <TurnstileWidget
+                                        siteKey={turnstileSiteKey}
+                                        theme={isDark ? 'dark' : 'light'}
+                                        resetNonce={captchaResetNonce}
+                                        onVerify={handleCaptchaVerify}
+                                        onExpire={handleCaptchaExpire}
+                                    />
+                                )}
+
                                 <button
                                     type="submit"
-                                    disabled={loading}
+                                    disabled={loading || (isCaptchaEnabled && !captchaToken)}
                                     className="w-full mt-2 bg-gradient-to-r from-blue-800 to-indigo-700 hover:from-blue-700 hover:to-indigo-600 text-white py-3.5 px-6 rounded-2xl font-bold text-xs uppercase tracking-[0.18em] border border-blue-400/25 shadow-[0_0_20px_rgba(37,99,235,0.28)] active:scale-[0.99] transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2.5 cursor-pointer"
                                 >
                                     <span>{loading ? 'Autenticando...' : 'Entrar no Sistema'}</span>
@@ -489,9 +529,19 @@ const Login: React.FC = () => {
                                     </div>
                                 </div>
 
+                                {isCaptchaEnabled && (
+                                    <TurnstileWidget
+                                        siteKey={turnstileSiteKey}
+                                        theme={isDark ? 'dark' : 'light'}
+                                        resetNonce={captchaResetNonce}
+                                        onVerify={handleCaptchaVerify}
+                                        onExpire={handleCaptchaExpire}
+                                    />
+                                )}
+
                                 <button
                                     type="submit"
-                                    disabled={loading}
+                                    disabled={loading || (isCaptchaEnabled && !captchaToken)}
                                     className="w-full mt-2 bg-gradient-to-r from-blue-800 to-indigo-700 hover:from-blue-700 hover:to-indigo-600 text-white py-3.5 px-6 rounded-2xl font-bold text-xs uppercase tracking-[0.18em] border border-blue-400/25 shadow-[0_0_20px_rgba(37,99,235,0.28)] active:scale-[0.99] transition-all duration-200 disabled:opacity-50 flex items-center justify-center gap-2.5 cursor-pointer"
                                 >
                                     <span>{loading ? 'Enviando...' : recoverySent ? 'Reenviar Link' : 'Enviar Link de Recuperação'}</span>

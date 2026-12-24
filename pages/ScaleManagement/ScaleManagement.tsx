@@ -49,7 +49,7 @@ import {
 import { ptBR } from 'date-fns/locale';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, TRILHACARE_PDF_COLORS } from '../../utils/pdfBranding';
+import { arePdfAssetsReady, ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, openTrilhaCarePdf, preOpenPdfTab, TRILHACARE_PDF_COLORS } from '../../utils/pdfBranding';
 import { includesNormalized } from '../../utils/string';
 import ConfirmModal from '../../components/ConfirmModal';
 
@@ -168,7 +168,10 @@ const ScaleManagement: React.FC = () => {
             link.click();
             document.body.removeChild(link);
         } else if (type === 'pdf') {
-            await ensurePdfAssets();
+            const assetsReady = arePdfAssetsReady();
+            const pdfTab = assetsReady ? null : preOpenPdfTab();
+            try {
+                if (!assetsReady) await ensurePdfAssets();
             const doc = new jsPDF({ orientation: 'landscape' });
 
             const dateStr = format(new Date(), "dd 'de' MMMM 'de' yyyy", { locale: ptBR }).toUpperCase();
@@ -307,8 +310,11 @@ const ScaleManagement: React.FC = () => {
 
             drawTrilhaCarePdfFooters(doc);
 
-            // Open in new tab instead of direct download
-            window.open(doc.output('bloburl'), '_blank');
+            openTrilhaCarePdf(doc, `TrilhaCare_Escala_${new Date().toISOString().slice(0, 10)}.pdf`, pdfTab);
+            } catch (err) {
+                if (pdfTab && !pdfTab.closed) pdfTab.close();
+                throw err;
+            }
         }
     };
 

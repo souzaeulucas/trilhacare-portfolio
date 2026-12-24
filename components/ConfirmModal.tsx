@@ -25,8 +25,6 @@ const ConfirmModal: React.FC<ConfirmModalProps> = ({
     type = 'danger',
     onBackdropClick
 }) => {
-    if (!isOpen) return null;
-
     const colors = {
         danger: {
             bg: 'bg-red-50',
@@ -47,29 +45,40 @@ const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
     const currentColors = colors[type];
     const [isLoading, setIsLoading] = React.useState(false);
+    const callbacksRef = React.useRef({ onClose, onConfirm, cancelText });
 
-    // Handle ESC & Enter keys
     React.useEffect(() => {
+        callbacksRef.current = { onClose, onConfirm, cancelText };
+    }, [onClose, onConfirm, cancelText]);
+
+    // Handle ESC & Enter keys (capture phase para funcionar após standby ou em qualquer foco)
+    React.useEffect(() => {
+        if (!isOpen) return;
+
         const handleKeyDown = async (event: KeyboardEvent) => {
-            if (!isOpen) return;
-            if (event.key === 'Escape') {
-                onClose();
+            if (event.key === 'Escape' || event.key === 'Esc') {
+                event.preventDefault();
+                event.stopPropagation();
+                callbacksRef.current.onClose();
             } else if (event.key === 'Enter' && !isLoading) {
                 const activeEl = document.activeElement as HTMLElement | null;
-                if (activeEl && activeEl.tagName === 'BUTTON' && activeEl.textContent?.trim() === cancelText) return;
+                if (activeEl && activeEl.tagName === 'BUTTON' && activeEl.textContent?.trim() === callbacksRef.current.cancelText) return;
                 event.preventDefault();
+                event.stopPropagation();
                 try {
                     setIsLoading(true);
-                    await onConfirm();
-                    onClose();
+                    await callbacksRef.current.onConfirm();
+                    callbacksRef.current.onClose();
                 } finally {
                     setIsLoading(false);
                 }
             }
         };
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isOpen, isLoading, onClose, onConfirm, cancelText]);
+        window.addEventListener('keydown', handleKeyDown, true);
+        return () => window.removeEventListener('keydown', handleKeyDown, true);
+    }, [isOpen, isLoading]);
+
+    if (!isOpen) return null;
 
     return (
         <Portal>

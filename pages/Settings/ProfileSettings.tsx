@@ -32,6 +32,10 @@ const ProfileSettings: React.FC = () => {
 
     const handleUpdateName = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isDemo) {
+            addToast('Edição de perfil bloqueada no modo demonstração.', 'info');
+            return;
+        }
         if (!user) return;
 
         setLoading(true);

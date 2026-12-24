@@ -48,6 +48,11 @@ const ProtectedRoute: React.FC<{ children?: React.ReactNode }> = ({ children }) 
 };
 
 const App: React.FC = () => {
+  React.useEffect(() => {
+    const isDemo = import.meta.env.VITE_IS_DEMO === 'true';
+    document.title = isDemo ? 'TrilhaCare | Portfólio' : 'TrilhaCare';
+  }, []);
+
   return (
     <Router>
       <AuthProvider>

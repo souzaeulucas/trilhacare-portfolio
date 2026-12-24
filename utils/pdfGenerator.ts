@@ -3,7 +3,7 @@ import autoTable from 'jspdf-autotable';
 import { Appointment } from '../types';
 import { format, parseISO, isSameMonth } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, TRILHACARE_PDF_COLORS } from './pdfBranding';
+import { arePdfAssetsReady, ensurePdfAssets, drawTrilhaCarePdfHeader, drawTrilhaCarePdfFooters, openTrilhaCarePdf, preOpenPdfTab, TRILHACARE_PDF_COLORS } from './pdfBranding';
 
 export const generateMonthlyReport = async (appointments: Appointment[], currentDate: Date) => {
     const monthlyAppointments = appointments.filter(apt => {
@@ -16,7 +16,10 @@ export const generateMonthlyReport = async (appointments: Appointment[], current
         return;
     }
 
-    await ensurePdfAssets();
+    const assetsReady = arePdfAssetsReady();
+    const pdfTab = assetsReady ? null : preOpenPdfTab();
+    try {
+        if (!assetsReady) await ensurePdfAssets();
     const doc = new jsPDF();
     const reportTitle = format(currentDate, 'MMMM yyyy', { locale: ptBR }).toUpperCase();
 
@@ -94,13 +97,18 @@ export const generateMonthlyReport = async (appointments: Appointment[], current
 
     drawTrilhaCarePdfFooters(doc);
 
-    const blob = doc.output('blob');
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank');
+        openTrilhaCarePdf(doc, `TrilhaCare_Sessoes_${format(currentDate, 'yyyy-MM')}.pdf`, pdfTab);
+    } catch (err) {
+        if (pdfTab && !pdfTab.closed) pdfTab.close();
+        throw err;
+    }
 };
 
 export const generatePatientMonthlyReport = async (patientName: string, appointments: Appointment[], currentDate: Date) => {
-    await ensurePdfAssets();
+    const assetsReady = arePdfAssetsReady();
+    const pdfTab = assetsReady ? null : preOpenPdfTab();
+    try {
+        if (!assetsReady) await ensurePdfAssets();
     const doc = new jsPDF();
     const pageWidth = doc.internal.pageSize.width || 210;
 
@@ -194,9 +202,11 @@ export const generatePatientMonthlyReport = async (patientName: string, appointm
 
     drawTrilhaCarePdfFooters(doc, '* Comprovante de comparecimento e controle financeiro interno — TrilhaCare');
 
-    const blob = doc.output('blob');
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank');
+        openTrilhaCarePdf(doc, `TrilhaCare_Sessoes_${patientName.replace(/\s+/g, '_')}.pdf`, pdfTab);
+    } catch (err) {
+        if (pdfTab && !pdfTab.closed) pdfTab.close();
+        throw err;
+    }
 };
 
 export const generateFinancialDetailedReport = async (params: {
@@ -205,7 +215,10 @@ export const generateFinancialDetailedReport = async (params: {
     payments: any[];
     currentDate: Date;
 }) => {
-    await ensurePdfAssets();
+    const assetsReady = arePdfAssetsReady();
+    const pdfTab = assetsReady ? null : preOpenPdfTab();
+    try {
+        if (!assetsReady) await ensurePdfAssets();
     const { patientName, patientCpf, payments, currentDate } = params;
     const doc = new jsPDF();
     const pageWidth = doc.internal.pageSize.width || 210;
@@ -287,7 +300,9 @@ export const generateFinancialDetailedReport = async (params: {
 
     drawTrilhaCarePdfFooters(doc);
 
-    const blob = doc.output('blob');
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank');
+        openTrilhaCarePdf(doc, `TrilhaCare_Extrato_${patientName.replace(/\s+/g, '_')}.pdf`, pdfTab);
+    } catch (err) {
+        if (pdfTab && !pdfTab.closed) pdfTab.close();
+        throw err;
+    }
 };

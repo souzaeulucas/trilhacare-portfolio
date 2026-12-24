@@ -91,45 +91,48 @@ export const SidebarV2: React.FC<SidebarV2Props> = ({ isCollapsed, setIsCollapse
             </div>
 
             {/* Menu de Navegação em Grupos mais Compactos e Arejados */}
-            <nav className="flex-1 px-2.5 py-3 space-y-4 overflow-y-auto custom-scrollbar overflow-x-hidden">
-                {navSections.map((section, idx) => (
-                    <div key={idx} className="space-y-0.5">
-                        {!isCollapsed && (
-                            <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-300/75 mb-1">
-                                {section.title}
-                            </div>
-                        )}
-                        {section.links.map((link) => {
-                            const active = isActive(link.to);
-                            return (
-                                <Link
-                                    key={link.to}
-                                    to={link.to}
-                                    title={isCollapsed ? link.label : ''}
-                                    className={`flex items-center h-[34px] rounded-lg text-[12px] font-medium transition-all duration-150 relative group shrink-0 ${
-                                        isCollapsed ? 'justify-center px-0' : 'px-2.5'
-                                    } ${
-                                        active
-                                            ? 'bg-gradient-to-r from-teal-500/20 via-teal-400/10 to-transparent text-white font-semibold border border-teal-400/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
-                                            : 'text-slate-400 hover:text-white hover:bg-white/[0.06] border border-transparent'
-                                    }`}
-                                >
-                                    <link.icon
-                                        size={17}
-                                        className={`shrink-0 transition-all ${
-                                            active ? 'text-teal-400' : 'text-slate-400 group-hover:text-slate-200'
+            <nav className="flex-1 flex flex-col px-2.5 py-3 overflow-y-auto custom-scrollbar overflow-x-hidden">
+                <div className="space-y-4">
+                    {navSections.map((section, idx) => (
+                        <div key={idx} className="space-y-0.5">
+                            {!isCollapsed && (
+                                <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-300/75 mb-1">
+                                    {section.title}
+                                </div>
+                            )}
+                            {section.links.map((link) => {
+                                const active = isActive(link.to);
+                                return (
+                                    <Link
+                                        key={link.to}
+                                        to={link.to}
+                                        title={isCollapsed ? link.label : ''}
+                                        className={`flex items-center h-[34px] rounded-lg text-[12px] font-medium transition-all duration-150 relative group shrink-0 ${
+                                            isCollapsed ? 'justify-center px-0' : 'px-2.5'
+                                        } ${
+                                            active
+                                                ? 'bg-gradient-to-r from-teal-500/20 via-teal-400/10 to-transparent text-white font-semibold border border-teal-400/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                                                : 'text-slate-400 hover:text-white hover:bg-white/[0.06] border border-transparent'
                                         }`}
-                                    />
-                                    <span className={`transition-all duration-200 whitespace-nowrap ml-2.5 flex-1 text-left ${
-                                        isCollapsed ? 'opacity-0 w-0 hidden' : 'opacity-100 w-auto'
-                                    }`}>
-                                        {link.label}
-                                    </span>
-                                </Link>
-                            );
-                        })}
-                    </div>
-                ))}
+                                    >
+                                        <link.icon
+                                            size={17}
+                                            className={`shrink-0 transition-all ${
+                                                active ? 'text-teal-400' : 'text-slate-400 group-hover:text-slate-200'
+                                            }`}
+                                        />
+                                        <span className={`transition-all duration-200 whitespace-nowrap ml-2.5 flex-1 text-left ${
+                                            isCollapsed ? 'opacity-0 w-0 hidden' : 'opacity-100 w-auto'
+                                        }`}>
+                                            {link.label}
+                                        </span>
+                                    </Link>
+                                );
+                            })}
+                        </div>
+                    ))}
+                </div>
+                <div data-sidebar-spacer="true" className="flex-1 min-h-[24px]" />
             </nav>
 
             {/* Perfil & Logout Compacto no Rodapé */}
