@@ -9,8 +9,9 @@
 
 ---
 
-## 📸 Preview do Sistema
-![Dashboard TrilhaCare](https://raw.githubusercontent.com/souzaeulucas/trilhacare-portfolio/main/preview.png)
+## 🎬 Demonstração em Vídeo
+
+https://github.com/user-attachments/assets/585fa753-25a2-4a65-9313-5821ac66801a
 
 ---
 
