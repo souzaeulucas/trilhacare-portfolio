@@ -99,24 +99,24 @@ for (const apt of orderedEligibleApts) {
 }
 ```
 
-### 3. Segurança no Banco (RLS + Auditoria por Trigger SQL)
-As políticas de acesso são validadas diretamente no PostgreSQL por papel (`admin` / `receptionist`), com trilha de auditoria automática em todas as tabelas críticas:
+### 3. Defesa em Profundidade no Banco (3 Camadas contra Escalação + Teste Automatizado)
+As permissões em `profiles` bloqueiam escalação de cargo (`role`) em **três camadas independentes** — grants por coluna, política RLS `WITH CHECK` sem recursão e trigger `BEFORE UPDATE` — acompanhadas por função administrativa `SECURITY DEFINER` e suíte de testes (`scripts/test_rls_security.mjs`) que autentica como menor perfil (`receptionist`) para validar os bloqueios:
 
 ```sql
--- migrations/migration_doctor_schedules.sql
-ALTER TABLE doctor_base_schedule ENABLE ROW LEVEL SECURITY;
+-- Camada 1: Permissão apenas nas colunas editáveis pelo próprio usuário
+REVOKE UPDATE ON public.profiles FROM authenticated, anon;
+GRANT UPDATE (full_name, social_price, updated_at) ON public.profiles TO authenticated;
 
-CREATE POLICY "Enable read for authenticated users" ON doctor_base_schedule
-  FOR SELECT USING (auth.role() = 'authenticated');
+-- Camada 2: Política RLS com WITH CHECK travando alteração de cargo
+CREATE POLICY "Users can update own non-role profile fields"
+  ON public.profiles FOR UPDATE TO authenticated
+  USING (auth.uid() = id)
+  WITH CHECK (auth.uid() = id AND role = public.get_my_profile_role());
 
-CREATE POLICY "Enable write for admins" ON doctor_base_schedule
-  FOR ALL USING (
-    EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin')
-  );
-
-CREATE TRIGGER audit_doctor_base_schedule_trigger
-  AFTER INSERT OR UPDATE OR DELETE ON doctor_base_schedule
-  FOR EACH ROW EXECUTE PROCEDURE process_audit_log();
+-- Camada 3: Trigger BEFORE UPDATE + Auditoria automática em todas as tabelas críticas
+CREATE TRIGGER trg_prevent_non_admin_role_change
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE PROCEDURE prevent_non_admin_role_change();
 ```
 
 ### 4. Recuperação de Senha End-to-End com Supabase Auth

@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "sync": "powershell -ExecutionPolicy Bypass -File ./scripts/sync.ps1",
     "backup": "node scripts/backup.mjs",
-    "keep-alive": "node scripts/keep_alive.mjs"
+    "keep-alive": "node scripts/keep_alive.mjs",
+    "test:security": "node scripts/test_rls_security.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.48.1",

@@ -57,18 +57,17 @@ const UserManagement: React.FC = () => {
 
     const handleSave = async (userId: string) => {
         if (userId === currentProfile?.id && editRole !== currentProfile.role) {
-            // Optional: Allow name change but warn about role
+            addToast('Você não pode alterar seu próprio nível de acesso.', 'warning');
+            return;
         }
 
         setSaving(true);
         try {
-            const { error } = await supabase
-                .from('profiles')
-                .update({
-                    full_name: editName.trim() || null,
-                    role: editRole
-                })
-                .eq('id', userId);
+            const { error } = await supabase.rpc('admin_update_user_profile', {
+                target_user_id: userId,
+                new_full_name: editName.trim() || null,
+                new_role: editRole
+            });
 
             if (error) throw error;
 

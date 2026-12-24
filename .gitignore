@@ -23,7 +23,8 @@ scratch/
 !vite.config.ts
 !tailwind.config.cjs
 !postcss.config.cjs
-scripts/
+scripts/*
+!scripts/test_rls_security.mjs
 *.bak
 *.txt
 *.log
